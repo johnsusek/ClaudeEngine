@@ -96,14 +96,18 @@ struct TranscriptTests {
   @Test func groupsBackgroundSubagent() throws {
     var transcript = Transcript()
     for message in try fixtureMessages("subagent") { transcript.apply(message) }
-    let agent = try #require(transcript.agents.first)
+    let agent = try #require(transcript.tasks.first)
 
-    #expect(transcript.agents.count == 1)
+    #expect(transcript.tasks.count == 1)
+    #expect(agent.id == "toolu_01SzBwcFJFanzhddtSMrusWd")
+    #expect(agent.kind == .agent)
     #expect(agent.subagentType == "general-purpose")
-    #expect(agent.description == "Read a.txt contents")
+    #expect(agent.description == "Reading a.txt")
     #expect(agent.isBackground)
-    #expect(agent.agentId == "a988c1189f641e0f8")
+    #expect(agent.taskId == "a988c1189f641e0f8")
     #expect(agent.status == .completed)
+    #expect(agent.lastToolName == "Read")
+    #expect(agent.usage?.toolUses == 1)
     #expect(agent.summary?.contains("alpha") == true)
     #expect(agent.messages.count == 4)
     #expect(agent.messages.allSatisfy { $0.raw["parent_tool_use_id"]?.string == agent.id })
@@ -120,14 +124,50 @@ struct TranscriptTests {
     ]
 
     for frame in frames { transcript.apply(try Message.decode(frame, from: try frame.encoded())) }
-    let agent = try #require(transcript.agent("agent-1"))
+    let agent = try #require(transcript.task("agent-1"))
 
     #expect(agent.status == .completed)
     #expect(agent.summary == "Found it")
-    #expect(agent.agentId == "abc")
+    #expect(agent.taskId == "abc")
     #expect(!agent.isBackground)
     #expect(agent.messages.count == 1)
     #expect(transcript.messages.count == 2)
+  }
+}
+
+extension TranscriptTests {
+  @Test func activeTasksFollowRecordedAgent() throws {
+    var transcript = Transcript()
+    var activeCounts: [Int] = []
+
+    for message in try fixtureMessages("subagent") {
+      transcript.apply(message)
+      activeCounts.append(transcript.tasks.filter(\.status.isActive).count)
+    }
+
+    // background_tasks_changed names the agent one frame before task_started links it to its Agent call.
+    #expect(activeCounts.max() == 2)
+    #expect(activeCounts.last == 0)
+  }
+
+  @Test func backgroundBashLinksToItsCall() throws {
+    var transcript = Transcript()
+    let frames: [JSONValue] = [
+      ["type": "assistant", "message": ["id": "m", "model": "x", "content": [["type": "tool_use", "id": "t1", "name": "Bash", "input": ["command": "sleep 5", "run_in_background": true]]]], "parent_tool_use_id": nil],
+      ["type": "system", "subtype": "background_tasks_changed", "tasks": [["task_id": "b1", "task_type": "local_bash", "description": "sleep 5"]]],
+      ["type": "system", "subtype": "task_started", "task_id": "b1", "tool_use_id": "t1", "task_type": "local_bash", "description": "sleep 5", "is_backgrounded": true],
+      ["type": "system", "subtype": "task_notification", "task_id": "b1", "tool_use_id": "t1", "status": "killed", "output_file": "/tmp/b1.out"]
+    ]
+
+    for frame in frames { transcript.apply(try Message.decode(frame, from: try frame.encoded())) }
+    let task = try #require(transcript.task("b1"))
+
+    #expect(transcript.tasks.count == 1)
+    #expect(task.kind == .bash)
+    #expect(task.toolUseId == "t1")
+    #expect(task.status == .killed)
+    #expect(!task.status.isActive)
+    #expect(task.outputFile == "/tmp/b1.out")
   }
 }
 

@@ -2,29 +2,7 @@ import Foundation
 import Testing
 @testable import ClaudeEngine
 
-struct BackgroundTasksTests {
-  @Test func followsRecordedAgentTask() throws {
-    var tasks = BackgroundTasks()
-    var runningCounts: [Int] = []
-
-    for message in try fixtureMessages("subagent") where tasks.apply(message) {
-      runningCounts.append(tasks.running.count)
-    }
-
-    let task = try #require(tasks.tasks.first)
-    #expect(tasks.tasks.count == 1)
-    #expect(task.id == "a988c1189f641e0f8")
-    #expect(task.type == "local_agent")
-    #expect(task.subagentType == "general-purpose")
-    #expect(task.isBackground)
-    #expect(task.lastToolName == "Read")
-    #expect(task.status == "completed")
-    #expect(task.usage?.toolUses == 1)
-    #expect(task.summary?.contains("alpha") == true)
-    #expect(runningCounts.first == 1)
-    #expect(runningCounts.last == 0)
-  }
-
+struct WorkflowProposalTests {
   @Test func workflowProposalReadsMeta() throws {
     let script = """
       export const meta = {

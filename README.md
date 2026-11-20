@@ -100,9 +100,8 @@ An `ElicitationHandler` answers MCP servers that ask the user for input, either 
 
 These structs fold the message stream into state a UI can render. Feed each `Message` to `apply(_:)`:
 
-- `Transcript` splits the main thread from one `AgentRun` per subagent, keyed by `parent_tool_use_id`, and exports Markdown with `markdown()`. It groups the main thread into `turns`: a turn opens on the first init, assistant or user frame after the previous result and closes on its `ResultMessage`, so a finished background task that wakes the session starts a turn with no prompt. `toolCalls` pairs every `tool_use` with its `tool_result`, subagents' calls included; `PermissionRequest.toolUseId` links a prompt to its call.
+- `Transcript` splits the main thread from each subagent's messages, keyed by `parent_tool_use_id`, and exports Markdown with `markdown()`. It groups the main thread into `turns`: a turn opens on the first init, assistant or user frame after the previous result and closes on its `ResultMessage`, so a finished background task that wakes the session starts a turn with no prompt. `toolCalls` pairs every `tool_use` with its `tool_result`, subagents' calls included; `PermissionRequest.toolUseId` links a prompt to its call. `tasks` holds one `ClaudeTask` per agent, background Bash command, monitor or workflow, built from Agent tool calls and the `system/task_*` messages. An agent's `id` is its Agent tool_use id and its `messages` hold the subagent's thread; other tasks use the CLI's task id. `taskId` is what `stopTask` and `taskOutput` take, and `status.isActive` picks the running ones.
 - `TaskList` tracks TaskCreate, TaskUpdate, TaskList and TaskGet. These tools only exist in `-p` mode when `options.enableTaskTools` is on.
-- `BackgroundTasks` tracks background agents, Bash commands, monitors and workflows from the `system/task_*` messages.
 
 ## Options
 
