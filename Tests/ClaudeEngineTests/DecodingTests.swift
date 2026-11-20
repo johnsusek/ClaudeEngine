@@ -75,6 +75,15 @@ struct DecodingTests {
     #expect(second.map { String(decoding: $0, as: UTF8.self) } == ["{\"b\":1}"])
   }
 
+  @Test func lineSplitterKeepsUnterminatedTail() {
+    var splitter = LineSplitter()
+
+    #expect(splitter.feed(Array("done\n".utf8)).count == 1)
+    #expect(splitter.remainder == nil)
+    #expect(splitter.feed(Array("tail".utf8)).isEmpty)
+    #expect(splitter.remainder == Array("tail".utf8))
+  }
+
   @Test func jsonValueDecodesEveryKind() throws {
     let value = try JSONDecoder().decode(JSONValue.self, from: Data(#"{"n":null,"b":true,"i":3,"s":"x","a":[1.5],"o":{"k":"v"}}"#.utf8))
 

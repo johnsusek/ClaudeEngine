@@ -47,6 +47,8 @@ final class Transport: Sendable {
               for try await chunk in execution.standardError {
                 for line in chunk.withUnsafeBytes({ splitter.feed($0) }) { await onStderr(String(decoding: line, as: UTF8.self)) }
               }
+
+              if let rest = splitter.remainder { await onStderr(String(decoding: rest, as: UTF8.self)) }
             }
 
             var splitter = LineSplitter()
@@ -54,6 +56,8 @@ final class Transport: Sendable {
             for try await chunk in execution.standardOutput {
               for line in chunk.withUnsafeBytes({ splitter.feed($0) }) { await onLine(Data(line)) }
             }
+
+            if let rest = splitter.remainder { await onLine(Data(rest)) }
 
             outbox.finish()
             try await group.waitForAll()
@@ -94,6 +98,9 @@ final class Transport: Sendable {
 /// on U+2028 and U+2029, both legal unescaped inside JSON strings.
 struct LineSplitter {
   private var pending: [UInt8] = []
+
+  /// Bytes after the last newline, read once the stream ends.
+  var remainder: [UInt8]? { pending.isEmpty ? nil : pending }
 
   mutating func feed(_ bytes: some Sequence<UInt8>) -> [[UInt8]] {
     var lines: [[UInt8]] = []

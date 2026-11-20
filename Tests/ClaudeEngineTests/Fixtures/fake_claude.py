@@ -95,7 +95,7 @@ def prompt(text):
     emit({"type": "control_request", "request_id": "dialog-1", "request": {"subtype": "request_user_dialog", "dialog_kind": "refusal_fallback_prompt", "payload": {}}})
     threading.Timer(0.2, result, ["dialog"]).start()
   elif text == "crash":
-    sys.stderr.write("fatal: boom\n")
+    sys.stderr.write("warming up\nfatal: boom")
     sys.stderr.flush()
     sys.exit(3)
   elif text == "odd":

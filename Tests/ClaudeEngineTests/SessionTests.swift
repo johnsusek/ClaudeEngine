@@ -196,9 +196,9 @@ struct SessionTests {
     }
 
     #expect(processExit?.code == 3)
-    #expect(processExit?.stderr.contains("fatal: boom") == true)
+    #expect(processExit?.stderr == "warming up\nfatal: boom")
     #expect(await events.next().map { _ in true } == nil)
-    await expectThrows(EngineError.processExited(code: 3, signaled: false, stderr: "fatal: boom")) { _ = try await slow.value }
+    await expectThrows(EngineError.processExited(code: 3, signaled: false, stderr: "warming up\nfatal: boom")) { _ = try await slow.value }
     await expectThrows(EngineError.notRunning) { try await session.send("again") }
   }
 
