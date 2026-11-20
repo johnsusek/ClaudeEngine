@@ -1,12 +1,12 @@
 import ClaudeEngine
 import Foundation
 
-/// A running `claude` process for a session, with its events folded into state a UI can bind to.
+/// A running `claude` process for a session. Messages go to the session's `transcript`; the rest is state a UI can bind to.
 @MainActor @Observable
 public final class LiveSession {
   public let engine: ClaudeSession
+  @ObservationIgnored public private(set) weak var session: Session?
   public private(set) var state = SessionState.idle
-  public private(set) var transcript = Transcript()
   public private(set) var taskList = TaskList()
   public private(set) var initializeInfo: InitializeInfo?
   /// Permission prompts waiting on `respond`, oldest first.
@@ -20,7 +20,8 @@ public final class LiveSession {
   @ObservationIgnored private var answers: [String: CheckedContinuation<PermissionDecision, Never>] = [:]
   @ObservationIgnored private var eventLoop: Task<Void, Never>?
 
-  init(options: SessionOptions) {
+  init(options: SessionOptions, session: Session) {
+    self.session = session
     let owner = Owner()
     engine = ClaudeSession(options: options) { request in
       guard let live = await owner.live else { return .deny(message: "The session closed.") }
@@ -80,7 +81,7 @@ public final class LiveSession {
   private func handle(_ event: SessionEvent) {
     switch event {
     case .message(let message):
-      transcript.apply(message)
+      session?.transcript.apply(message)
       taskList.apply(message)
     case .stateChanged(let state):
       self.state = state

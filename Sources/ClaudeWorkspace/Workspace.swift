@@ -44,6 +44,7 @@ public final class Workspace {
     for summary in summaries {
       seen.insert(summary.id)
       let session = sessionsById[summary.id] ?? Session(id: summary.id, workingDirectory: summary.workingDirectory, updatedAt: summary.updatedAt)
+      session.transcriptFile = summary.file
       session.workingDirectory = summary.workingDirectory
       session.gitBranch = summary.gitBranch
       session.createdAt = summary.createdAt
@@ -62,13 +63,15 @@ public final class Workspace {
   public func start(in directory: URL, parent: Session? = nil, configure: (inout SessionOptions) -> Void = { _ in }) async throws -> Session {
     var options = SessionOptions(workingDirectory: directory)
     options.installation = installation
+    options.replayUserMessages = true
     configure(&options)
     let id = UUID().uuidString.lowercased()
     options.sessionId = id
 
     let session = Session(id: id, workingDirectory: directory, updatedAt: .now)
     session.createdAt = .now
-    session.live = LiveSession(options: options)
+    session.live = LiveSession(options: options, session: session)
+    session.historyLoaded = true
     sessionsById[session.id] = session
 
     if let parent {
@@ -85,16 +88,25 @@ public final class Workspace {
   @discardableResult
   public func open(_ session: Session, configure: (inout SessionOptions) -> Void = { _ in }) async throws -> LiveSession {
     if let live = session.live, live.isRunning { return live }
+    try await loadHistory(session)
 
     var options = SessionOptions(workingDirectory: session.workingDirectory)
     options.resume = session.id
     options.installation = installation
+    options.replayUserMessages = true
     configure(&options)
 
-    let live = LiveSession(options: options)
+    let live = LiveSession(options: options, session: session)
     session.live = live
     try await live.start()
     return live
+  }
+
+  /// Reads the session's transcript from disk the first time it is called. `open` calls it before resuming.
+  public func loadHistory(_ session: Session) async throws {
+    guard !session.historyLoaded, let file = session.transcriptFile else { return }
+    session.transcript = try await Self.readHistory(file)
+    session.historyLoaded = true
   }
 
   /// Sets the app's title for a session; nil falls back to the CLI's.
@@ -151,6 +163,9 @@ public final class Workspace {
     guard let index = components.firstIndex(of: ".claude"), index + 2 < components.count, components[index + 1] == "worktrees" else { return nil }
     return (URL(filePath: NSString.path(withComponents: Array(components[..<index])), directoryHint: .isDirectory), components[index + 2])
   }
+
+  @concurrent
+  private static func readHistory(_ file: URL) async throws -> Transcript { try Transcript(contentsOf: file) }
 
   @concurrent
   private static func scan(_ directory: URL) async throws -> ([TranscriptSummary], [URL]) {

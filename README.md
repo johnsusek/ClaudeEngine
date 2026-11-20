@@ -101,6 +101,8 @@ An `ElicitationHandler` answers MCP servers that ask the user for input, either 
 These structs fold the message stream into state a UI can render. Feed each `Message` to `apply(_:)`:
 
 - `Transcript` splits the main thread from each subagent's messages, keyed by `parent_tool_use_id`, and exports Markdown with `markdown()`. It groups the main thread into `turns`: a turn opens on the first init, assistant or user frame after the previous result and closes on its `ResultMessage`, so a finished background task that wakes the session starts a turn with no prompt. `toolCalls` pairs every `tool_use` with its `tool_result`, subagents' calls included; `PermissionRequest.toolUseId` links a prompt to its call. `tasks` holds one `ClaudeTask` per agent, background Bash command, monitor or workflow, built from Agent tool calls and the `system/task_*` messages. An agent's `id` is its Agent tool_use id and its `messages` hold the subagent's thread; other tasks use the CLI's task id. `taskId` is what `stopTask` and `taskOutput` take, and `status.isActive` picks the running ones.
+
+  `Transcript(contentsOf:)` rebuilds a past session from the CLI's `<session id>.jsonl` and its `subagents/` folder. Each turn opens at a line with `turnPosition`, and `Turn.origin` records whether a person, a task notification, a schedule or another session started it. The files hold no result frames, so loaded turns end as `.ended`, and only agents appear in `tasks`. Lines from rewound branches stay in, in file order, because the `parentUuid` chain also branches at parallel tool calls. A line that fails to decode throws `EngineError.historyLine` with its file and line number.
 - `TaskList` tracks TaskCreate, TaskUpdate, TaskList and TaskGet. These tools only exist in `-p` mode when `options.enableTaskTools` is on.
 
 ## Workspace
@@ -118,8 +120,8 @@ try await child.live?.send("Write the tests")
 
 - `Workspace` scans `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR/projects`) on `reload()`, reading each transcript's first message line and last 64 KB. `start(in:parent:)` begins a new session, `open(_:)` resumes one, and `rename` and `setArchived` change what the CLI does not store.
 - `Project` is a working directory, newest session first. Sessions run in `<project>/.claude/worktrees/<name>` are filed under the project with `worktree` set.
-- `Session` is one transcript: title (the app's, then the CLI's custom title, then the last prompt), branch, dates, `parent` and `children`, `isArchived`, and `live` while a process is attached.
-- `LiveSession` owns a `ClaudeSession` and folds its events into `transcript`, `taskList`, `state` and `pendingPermissions`. A permission prompt waits until `respond(to:with:)` answers it.
+- `Session` is one conversation: title (the app's, then the CLI's custom title, then the last prompt), branch, dates, `parent` and `children`, `isArchived`, `transcript`, and `live` while a process is attached. `Workspace.loadHistory(_:)` fills `transcript` from disk; `open(_:)` calls it before resuming.
+- `LiveSession` owns a `ClaudeSession`, appends its messages to the session's `transcript`, and keeps `taskList`, `state` and `pendingPermissions`. A permission prompt waits until `respond(to:with:)` answers it. Sessions started or opened here turn on `replayUserMessages`, so prompts appear in the transcript.
 
 Subsession links, app titles and archived flags live in `records.json` in the records directory. Session objects keep their identity across reloads, so views and live processes survive a rescan.
 
@@ -160,4 +162,4 @@ The suite runs a fake CLI (`Tests/ClaudeEngineTests/Fixtures/fake_claude.py`) an
 CLAUDE_ENGINE_LIVE=1 swift test --filter LiveTests
 ```
 
-`CLAUDE_ENGINE_LIVE=1 swift test --filter LiveWorkspaceTests` scans your real `~/.claude/projects` without changing it and prints how long it took.
+`CLAUDE_ENGINE_LIVE=1 swift test --filter LiveWorkspaceTests` scans your real `~/.claude/projects` and loads every history without changing anything, printing how long each step took.

@@ -23,19 +23,24 @@ public struct ToolCall: Sendable, Identifiable {
 /// A turn opens on the first init, assistant or user frame after the previous result.
 public struct Turn: Sendable, Identifiable {
   public enum Status: String, Sendable {
-    case running, completed, failed
+    /// `ended` is a turn closed without a result frame, as every turn loaded from history is.
+    case running, completed, failed, ended
   }
 
   public let id: Int
-  /// The replayed prompt. Nil without `replayUserMessages`, and for turns a finished background task started.
+  /// The prompt that opened the turn. Live sessions have it only with `replayUserMessages`,
+  /// and not for turns a finished background task started.
   public internal(set) var prompt: [ContentBlock]?
+  /// Where the prompt came from when the CLI records it: `human`, `task_notification`, `scheduled`, `peer` and others.
+  public internal(set) var origin: String?
   /// Indices into `Transcript.messages`.
   public internal(set) var messageRange: Range<Int>
   /// Main-thread tool calls in order, as ids into `Transcript.toolCalls`.
   public internal(set) var toolCallIds: [String] = []
   public internal(set) var result: ResultMessage?
+  var isEnded = false
 
-  public var status: Status { result.map { $0.isError ? .failed : .completed } ?? .running }
+  public var status: Status { result.map { $0.isError ? .failed : .completed } ?? (isEnded ? .ended : .running) }
 }
 
 /// Splits the message stream into the main thread and one thread per subagent,
@@ -49,7 +54,7 @@ public struct Transcript: Sendable {
   /// Agents, background Bash commands, monitors and workflows.
   public internal(set) var tasks: [ClaudeTask] = []
   private var toolCallIndex: [String: Int] = [:]
-  private var turnIsOpen: Bool { turns.last.map { $0.result == nil } ?? false }
+  private var turnIsOpen: Bool { turns.last.map { $0.result == nil && !$0.isEnded } ?? false }
 
   public init() {}
 
@@ -80,6 +85,11 @@ public struct Transcript: Sendable {
     }
 
     return sections.joined(separator: "\n\n") + "\n"
+  }
+
+  /// Closes the open turn without a result.
+  mutating func endTurn() {
+    if turnIsOpen { turns[turns.count - 1].isEnded = true }
   }
 
   public mutating func apply(_ message: Message) {
@@ -114,7 +124,10 @@ public struct Transcript: Sendable {
         tasks.append(ClaudeTask(id: id, toolUseId: id, parentId: parent, kind: .agent, description: input["description"]?.string ?? "", prompt: input["prompt"]?.string, subagentType: input["subagent_type"]?.string))
       }
     case .user(let user):
-      if parent == nil, message.raw["isReplay"]?.bool == true, turnIsOpen, turns[turns.count - 1].prompt == nil { turns[turns.count - 1].prompt = user.content }
+      if parent == nil, message.raw["isReplay"]?.bool == true, turnIsOpen, turns[turns.count - 1].prompt == nil {
+        turns[turns.count - 1].prompt = user.content
+        turns[turns.count - 1].origin = message.raw["turnOrigin"]?.string
+      }
 
       for case .toolResult(let toolUseId, let content, let isError) in user.content {
         if let index = toolCallIndex[toolUseId] {

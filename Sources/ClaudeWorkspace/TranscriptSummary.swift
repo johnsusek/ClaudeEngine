@@ -3,6 +3,7 @@ import Foundation
 /// What the session list needs from one `<session id>.jsonl`, read from its first message line and its last 64 KB.
 struct TranscriptSummary: Sendable {
   let id: String
+  let file: URL
   let workingDirectory: URL
   let gitBranch: String?
   let createdAt: Date?
@@ -36,6 +37,7 @@ struct TranscriptSummary: Sendable {
 
     return TranscriptSummary(
       id: url.deletingPathExtension().lastPathComponent,
+      file: url,
       workingDirectory: URL(filePath: cwd, directoryHint: .isDirectory),
       gitBranch: head.gitBranch,
       createdAt: head.timestamp.flatMap { try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse($0) },

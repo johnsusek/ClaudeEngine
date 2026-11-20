@@ -97,8 +97,8 @@ struct WorkspaceTests {
     #expect(parent.project?.rootSessions.map(\.id) == ["parent"])
 
     try await live.send("hello")
-    try await until { live.transcript.turns.first?.status == .completed }
-    #expect(live.transcript.turns.first?.result?.result == "echo: hello")
+    try await until { child.transcript.turns.first?.status == .completed }
+    #expect(child.transcript.turns.first?.result?.result == "echo: hello")
 
     // The child's transcript appears once the CLI writes it; the link comes back from records.
     try writeTranscript(child.id, folder: "-repo", lines: [message(cwd: repo.path)], age: 0)
@@ -108,6 +108,29 @@ struct WorkspaceTests {
 
     await live.close()
     try await until { !live.isRunning }
+  }
+
+  @Test func openLoadsHistoryThenAppendsLiveTurns() async throws {
+    defer { try? FileManager.default.removeItem(at: root) }
+    let repo = root.appending(path: "repo")
+    try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+    try writeTranscript("a", folder: "-repo", lines: [
+      ["type": "user", "cwd": .string(repo.path), "turnPosition": ["turnIndex": 1], "turnOrigin": "human", "message": ["role": "user", "content": "Earlier"]],
+      ["type": "assistant", "message": ["id": "m1", "model": "claude-test", "role": "assistant", "content": [["type": "text", "text": "Earlier reply"]]]]
+    ], age: 0)
+
+    let workspace = try makeWorkspace()
+    try await workspace.reload()
+    let session = try #require(workspace.session("a"))
+    let live = try await workspace.open(session)
+
+    #expect(session.transcript.turns.map(\.status) == [.ended])
+    try await live.send("again")
+    try await until { session.transcript.turns.last?.status == .completed }
+    #expect(session.transcript.turns.count == 2)
+    #expect(session.transcript.turns.first?.prompt?.text == "Earlier")
+
+    await live.close()
   }
 
   @Test func permissionPromptWaitsForResponse() async throws {
@@ -125,7 +148,7 @@ struct WorkspaceTests {
     #expect(live.pendingPermissions.first?.toolName == "Bash")
 
     live.respond(to: try #require(live.pendingPermissions.first), with: .allow())
-    try await until { live.transcript.turns.first?.status == .completed }
+    try await until { session.transcript.turns.first?.status == .completed }
     #expect(live.pendingPermissions.isEmpty)
 
     await live.close()
@@ -145,5 +168,27 @@ struct LiveWorkspaceTests {
     print("Scanned \(sessions.count) sessions in \(workspace.projects.count) projects in \(elapsed)")
     #expect(!workspace.projects.isEmpty)
     #expect(workspace.unreadable.isEmpty)
+  }
+
+  @Test func loadsEveryRealHistory() async throws {
+    let workspace = Workspace(recordsDirectory: FileManager.default.temporaryDirectory.appending(path: "claude-workspace-live-\(UUID().uuidString)"))
+    try await workspace.reload()
+    let sessions = workspace.projects.flatMap(\.sessions)
+    var failures: [String] = []
+    var turns = 0
+    let elapsed = await ContinuousClock().measure {
+      for session in sessions {
+        do {
+          try await workspace.loadHistory(session)
+          turns += session.transcript.turns.count
+        } catch {
+          failures.append(error.localizedDescription)
+        }
+      }
+    }
+
+    print("Loaded \(sessions.count) histories with \(turns) turns in \(elapsed)")
+    for failure in failures.prefix(5) { print(failure.prefix(300)) }
+    #expect(failures.isEmpty)
   }
 }

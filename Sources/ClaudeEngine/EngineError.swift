@@ -15,6 +15,8 @@ public enum EngineError: Error, Sendable, Equatable {
   case unsupportedAttachment(String)
   /// A helper command such as git failed.
   case commandFailed(command: String, stderr: String)
+  /// A transcript line that did not decode as the message its type names.
+  case historyLine(file: String, line: Int, reason: String)
 }
 
 extension EngineError: LocalizedError {
@@ -29,6 +31,7 @@ extension EngineError: LocalizedError {
     case .invalidResponse(let detail): "Invalid response from claude: \(detail)"
     case .unsupportedAttachment(let path): "Only images and PDFs can be attached: \(path)"
     case .commandFailed(let command, let stderr): "\(command) failed: \(stderr)"
+    case .historyLine(let file, let line, let reason): "Line \(line) of \(file) is unreadable: \(reason)"
     }
   }
 }
