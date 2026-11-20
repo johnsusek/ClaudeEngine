@@ -17,7 +17,7 @@ extension Transcript {
     self.init()
 
     for (index, line) in try Self.historyLines(sessionFile).enumerated() {
-      try applyHistoryLine(line, parentToolUseId: nil, at: sessionFile, line: index + 1)
+      try applyHistoryLine(line.value, data: line.data, parentToolUseId: nil, at: sessionFile, line: index + 1)
     }
 
     endTurn()
@@ -35,7 +35,7 @@ extension Transcript {
       guard let toolUseId = meta?.toolUseId else { continue }
 
       for (index, line) in try Self.historyLines(file).enumerated() {
-        try applyHistoryLine(line, parentToolUseId: toolUseId, at: file, line: index + 1)
+        try applyHistoryLine(line.value, data: line.data, parentToolUseId: toolUseId, at: file, line: index + 1)
       }
 
       if meta?.finished == true, let index = tasks.firstIndex(where: { $0.id == toolUseId }), tasks[index].status.isActive {
@@ -44,12 +44,16 @@ extension Transcript {
     }
   }
 
-  private static func historyLines(_ file: URL) throws -> [JSONValue] {
-    try String(contentsOf: file, encoding: .utf8).split(separator: "\n").map { try JSONDecoder().decode(JSONValue.self, from: Data($0.utf8)) }
+  private static func historyLines(_ file: URL) throws -> [(value: JSONValue, data: Data)] {
+    // Splitting bytes, not a String, skips grapheme breaking, which took half the load time on large files.
+    try Data(contentsOf: file).split(separator: UInt8(ascii: "\n")).map { line in
+      let data = Data(line)
+      return (try JSONValue(parsing: data), data)
+    }
   }
 
   /// Reshapes a transcript line into the stream-json frame the CLI would have sent, then applies it.
-  private mutating func applyHistoryLine(_ line: JSONValue, parentToolUseId: String?, at file: URL, line number: Int) throws {
+  private mutating func applyHistoryLine(_ line: JSONValue, data: Data, parentToolUseId: String?, at file: URL, line number: Int) throws {
     guard var fields = line.object, ["user", "assistant"].contains(line["type"]?.string), line["isMeta"]?.bool != true else { return }
     // Older CLIs kept subagent lines in the main file with nothing linking them to their Agent call.
     if parentToolUseId == nil, line["isSidechain"]?.bool == true { return }
@@ -65,7 +69,9 @@ extension Transcript {
     let frame = JSONValue.object(fields)
 
     do {
-      apply(try Message.decode(frame, from: try frame.encoded()))
+      // Typed models decode from the saved bytes, which already match them on the main thread.
+      // A subagent's parent id exists only in the reshaped frame, so those lines decode from it.
+      apply(try Message.decode(frame, from: parentToolUseId == nil ? data : try frame.encoded()))
     } catch {
       throw EngineError.historyLine(file: file.path, line: number, reason: String(describing: error))
     }

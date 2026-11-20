@@ -26,7 +26,7 @@ public struct ClaudeCLI: Sendable {
     let output = try await run(arguments)
 
     do {
-      return try JSONDecoder().decode(JSONValue.self, from: Data(output.utf8))
+      return try JSONValue(parsing: Data(output.utf8))
     } catch {
       throw EngineError.invalidResponse("claude \(arguments.joined(separator: " ")): \(error)")
     }

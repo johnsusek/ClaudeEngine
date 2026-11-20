@@ -306,7 +306,7 @@ public actor ClaudeSession {
     let frame: JSONValue
 
     do {
-      frame = try JSONDecoder().decode(JSONValue.self, from: line)
+      frame = try JSONValue(parsing: line)
     } catch {
       eventSink.yield(.protocolError("Invalid JSON: \(error)", frame: String(decoding: line, as: UTF8.self)))
       return

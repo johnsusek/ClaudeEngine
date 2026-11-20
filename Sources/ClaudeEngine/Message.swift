@@ -126,6 +126,8 @@ public struct UserMessage: Sendable, Decodable {
     case message
     case parentToolUseId = "parent_tool_use_id"
     case toolUseResult = "tool_use_result"
+    /// The spelling in the CLI's transcript files.
+    case savedToolUseResult = "toolUseResult"
   }
 
   private enum BodyKeys: String, CodingKey {
@@ -136,7 +138,7 @@ public struct UserMessage: Sendable, Decodable {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     let body = try container.nestedContainer(keyedBy: BodyKeys.self, forKey: .message)
     parentToolUseId = try container.decodeIfPresent(String.self, forKey: .parentToolUseId)
-    toolUseResult = try container.decodeIfPresent(JSONValue.self, forKey: .toolUseResult)
+    toolUseResult = try container.decodeIfPresent(JSONValue.self, forKey: .toolUseResult) ?? container.decodeIfPresent(JSONValue.self, forKey: .savedToolUseResult)
 
     if let text = try? body.decode(String.self, forKey: .content) {
       content = [.text(text)]

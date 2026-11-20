@@ -3,6 +3,13 @@ import Testing
 @testable import ClaudeEngine
 
 struct DecodingTests {
+  @Test func parsingKeepsBooleansApartFromNumbers() throws {
+    let value = try JSONValue(parsing: Data(#"{"yes":true,"no":false,"one":1,"zero":0,"half":0.5,"none":null,"list":["x",2]}"#.utf8))
+
+    #expect(value == ["yes": true, "no": false, "one": 1, "zero": 0, "half": 0.5, "none": nil, "list": ["x", 2]])
+    #expect(try JSONValue(parsing: Data("\"bare\"".utf8)) == "bare")
+  }
+
   @Test func decodesRecordedTurn() throws {
     let url = try #require(Bundle.module.url(forResource: "turn", withExtension: "jsonl", subdirectory: "Fixtures"))
     let lines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n")
