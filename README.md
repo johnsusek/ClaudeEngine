@@ -1,0 +1,142 @@
+# ClaudeEngine
+
+A Swift library that runs [Claude Code](https://code.claude.com) as one long-lived process and talks to it over stream-json and the control protocol. It has no UI. A host app builds its own screens on top of it.
+
+Anthropic's Agent SDK exists for TypeScript and Python only. ClaudeEngine speaks the same wire protocol from Swift, so a Mac app can drive the `claude` CLI directly without a Node sidecar.
+
+## Requirements
+
+- macOS 14 or later, Swift 6.2
+- Claude Code installed and logged in (`claude` on your login shell's PATH)
+
+The control protocol is undocumented and changes between CLI releases. Wire names here come from `@anthropic-ai/claude-agent-sdk` 0.3.329 and were checked against Claude Code 2.1.327.
+
+## Install
+
+```swift
+.package(url: "<this repository>", branch: "main")
+```
+
+Then add `"ClaudeEngine"` to your target's dependencies.
+
+## Quick start
+
+```swift
+import ClaudeEngine
+
+var options = SessionOptions(workingDirectory: projectURL)
+options.model = "opus"
+
+let session = ClaudeSession(options: options) { request in
+  // Show your own prompt here. The CLI waits until this returns.
+  .allow()
+}
+
+Task {
+  for await event in session.events {
+    guard case .message(let message) = event else { continue }
+
+    switch message.kind {
+    case .streamEvent(let stream):
+      if case .contentBlockDelta(_, .text(let text)) = stream.event { print(text, terminator: "") }
+    case .result(let result):
+      print("\nDone in \(result.durationMs) ms")
+    default:
+      break
+    }
+  }
+}
+
+let info = try await session.start()
+print(info.commands.map(\.name))
+try await session.send("Summarize the README in this folder.")
+```
+
+`start()` launches the process and runs the `initialize` handshake. The reply lists slash commands, models, agents, output styles and the account before any turn runs. One session owns one process. To continue after it exits, create a new session with `options.resume` set to the session id.
+
+## Sessions
+
+`ClaudeSession` is an actor. It exposes one `AsyncStream<SessionEvent>`:
+
+| Event | Meaning |
+|---|---|
+| `.message(Message)` | A stream-json frame: `systemInit`, `assistant`, `user`, `result`, `streamEvent`, another `system` subtype, or `unknown`. `message.raw` always holds the full JSON. |
+| `.stateChanged(SessionState)` | `idle`, `running` or `requiresAction` |
+| `.requestWithdrawn(requestId:)` | The CLI cancelled a permission or elicitation request. Your handler's task is cancelled. |
+| `.unhandledControlRequest(JSONValue)` | A request the engine cannot serve |
+| `.protocolError(String, frame:)` | A frame that failed to parse or decode |
+| `.stderr(String)` | One line of CLI stderr |
+| `.exited(ProcessExit)` | Always the last event |
+
+Methods, all `async throws` unless noted:
+
+- Messages: `send(_:)` (sync, returns the message uuid), `interrupt(cancelQueued:)`, `compact(instructions:)` (sync)
+- Mid-session changes: `setModel`, `setPermissionMode`, `setMaxThinkingTokens`, `setEffort`, `setFastMode`, `setOutputStyle`, `applySettings`
+- Reads: `contextUsage(summary:)`, `usage()` (session totals and plan limits), `settings()`, `permissionRules()`, `hooks()`, `mcpStatus()`
+- MCP and plugins: `setMcpServerEnabled`, `reconnectMcpServer`, `setMcpServers`, `reloadPlugins()`
+- Files and tasks: `rewindFiles(to:dryRun:)`, `stopTask`, `taskOutput`, `updateSettings(_:in:)`
+- Anything else: `request(subtype, fields)` sends a raw control request and returns the reply payload
+- `close()` closes stdin and waits for the process to exit, terminating it after a timeout
+
+## Permissions and questions
+
+Pass a `PermissionHandler` to have the CLI ask before tools outside your allow rules run. Without a handler the CLI never asks, and those tools are denied.
+
+```swift
+let session = ClaudeSession(options: options) { request in
+  if let plan = request.plan { return await askAboutPlan(plan.text) ? .approvePlan(continuingIn: .acceptEdits) : .rejectPlan(feedback: "Add tests first") }
+
+  if let change = try? request.fileChange() { showDiff(change.original, change.proposed) }
+
+  return .allow(updatedPermissions: request.suggestions)
+}
+```
+
+`PermissionRequest` has the tool name, its input and the rules the CLI suggests saving. ExitPlanMode requests also fill `plan`, Workflow requests fill `workflow`, and for Write and Edit `fileChange()` reads the file from disk and returns the before and after text. `session.pendingPermissions` lists prompts that are still unanswered, for needs-input alerts.
+
+An `ElicitationHandler` answers MCP servers that ask the user for input, either a form described by a JSON schema or a URL to open. With no handler set, the engine declines every elicitation.
+
+## Reducers
+
+These structs fold the message stream into state a UI can render. Feed each `Message` to `apply(_:)`:
+
+- `Transcript` splits the main thread from one `AgentRun` per subagent, keyed by `parent_tool_use_id`, and exports Markdown with `markdown()`.
+- `TaskList` tracks TaskCreate, TaskUpdate, TaskList and TaskGet. These tools only exist in `-p` mode when `options.enableTaskTools` is on.
+- `BackgroundTasks` tracks background agents, Bash commands, monitors and workflows from the `system/task_*` messages.
+
+## Options
+
+`SessionOptions` covers the CLI flags a host needs: model, effort, permission mode, resume, `resumeSessionAt` (conversation rewind), fork, session id, system prompts, allowed and disallowed tools, added directories, MCP configs, settings, worktrees, partial messages, and user-message replay. `extraArguments` passes anything else.
+
+`--resume` does not restore MCP configs, added directories, settings or tool lists, so set them on every launch.
+
+`enableFileCheckpointing` backs up files before Edit and Write change them, which `rewindFiles` needs. Changes made through Bash are not tracked.
+
+By default the engine finds `claude` on the login shell's PATH and passes that PATH to the process, because apps launched from Finder start with a minimal PATH. Set `options.installation` to use a specific binary.
+
+## CLI helpers
+
+`ClaudeCLI` runs one-shot `claude` subcommands for configuration that lives outside a session:
+
+- Plugins: `plugins(includeAvailable:)`, `installPlugin`, `updatePlugin`, `uninstallPlugin`, `setPluginEnabled`
+- Marketplaces: `marketplaces()`, `addMarketplace`, `removeMarketplace`, `updateMarketplace`
+- MCP config: `addMcpServer`, `removeMcpServer`, `loginMcpServer` (OAuth in the browser), `logoutMcpServer`
+- Background sessions: `backgroundSessions`, `startBackgroundSession`, `backgroundLogs`, `stopBackgroundSession`, `respawnBackgroundSession`, `removeBackgroundSession`
+
+`ClaudeWorktree.list(in:)` and `remove(from:deletingBranch:)` manage the worktrees that `--worktree` creates under `.claude/worktrees/`. Their locks outlive the session process, so `isInUse` checks whether the locking pid is still running.
+
+## Not covered
+
+Remote Control, `--cloud` and `--teleport` are interactive-only in Claude Code 2.1.327 and do not work over stream-json. Terminal-only commands such as `/login`, `/config` and `/permissions` do not run in `-p` mode, so the host app draws those screens from the reads above.
+
+## Tests
+
+```bash
+swift test
+```
+
+The suite runs a fake CLI (`Tests/ClaudeEngineTests/Fixtures/fake_claude.py`) and replays recorded frames, so it needs no network. Live tests run real turns with your login and use a small amount of quota:
+
+```bash
+CLAUDE_ENGINE_LIVE=1 swift test --filter LiveTests
+```
