@@ -450,7 +450,7 @@ public actor ClaudeSession {
     do {
       try transport?.send(frame)
     } catch {
-      eventSink.yield(.protocolError("Could not encode reply: \(error)", frame: ""))
+      eventSink.yield(.protocolError("Could not send reply: \(error)", frame: ""))
     }
   }
 

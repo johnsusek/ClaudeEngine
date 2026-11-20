@@ -75,8 +75,9 @@ final class Transport: Sendable {
     return Transport(outbox: outbox, runTask: runTask)
   }
 
+  /// Throws `notRunning` once stdin is closed or the process is gone.
   func send(_ frame: JSONValue) throws {
-    outbox.yield(try frame.encoded() + [0x0A])
+    guard case .enqueued = outbox.yield(try frame.encoded() + [0x0A]) else { throw EngineError.notRunning }
   }
 
   /// Closes stdin once queued frames are written; the CLI exits after its current turn.
