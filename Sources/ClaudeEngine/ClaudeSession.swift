@@ -482,6 +482,12 @@ public actor ClaudeSession {
     hostTasks.removeAll()
     pendingPermissionRequests.removeAll()
     permissionOrder.removeAll()
+
+    if state != .idle {
+      state = .idle
+      eventSink.yield(.stateChanged(.idle))
+    }
+
     eventSink.yield(.exited(processExit))
     eventSink.finish()
   }

@@ -257,6 +257,28 @@ struct SessionTests {
     #expect(processExit.code != 0)
   }
 
+  @Test func exitResetsState() async throws {
+    let session = try makeSession { _ in
+      try? await Task.sleep(for: .seconds(30))
+      return .deny(message: "late")
+    }
+    var events = session.events.makeAsyncIterator()
+    try await session.start()
+    try await session.send("permission")
+    var states: [SessionState] = []
+
+    let exited = await waitFor(&events) { event -> Bool? in
+      if case .stateChanged(let state) = event { states.append(state) }
+      if case .stateChanged(.requiresAction) = event { Task { await session.close() } }
+      guard case .exited = event else { return nil }
+      return true
+    }
+
+    #expect(exited == true)
+    #expect(states == [.requiresAction, .idle])
+    #expect(await session.state == .idle)
+  }
+
   @Test func droppedSessionEndsEvents() async throws {
     var session: ClaudeSession? = try makeSession()
     var events = try #require(session?.events).makeAsyncIterator()
