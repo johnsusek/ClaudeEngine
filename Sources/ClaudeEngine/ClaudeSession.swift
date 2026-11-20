@@ -152,6 +152,58 @@ public actor ClaudeSession {
     try decode(ContextUsage.self, from: try await request("get_context_usage", ["detail": summary ? "summary" : "full"]), subtype: "get_context_usage")
   }
 
+  /// Overlays settings for this session only, such as `fastMode`, `outputStyle` or `effortLevel`.
+  public func applySettings(_ settings: [String: JSONValue]) async throws {
+    try await request("apply_flag_settings", ["settings": .object(settings)])
+  }
+
+  public func setFastMode(_ enabled: Bool) async throws {
+    try await applySettings(["fastMode": .bool(enabled)])
+  }
+
+  /// One of `InitializeInfo.availableOutputStyles`.
+  public func setOutputStyle(_ style: String) async throws {
+    try await applySettings(["outputStyle": .string(style)])
+  }
+
+  /// low, medium, high, xhigh or max.
+  public func setEffort(_ level: String) async throws {
+    try await applySettings(["effortLevel": .string(level)])
+  }
+
+  /// The merged settings in force (`effective`), their `sources`, and what the session `applied`.
+  public func settings() async throws -> JSONValue {
+    try await request("get_settings")
+  }
+
+  /// Summarizes the conversation to free context. Progress arrives as `system/compact_boundary`.
+  @discardableResult
+  public func compact(instructions: String? = nil) throws -> String {
+    try send(["/compact", instructions].compactMap { $0 }.joined(separator: " "))
+  }
+
+  public func setMcpServerEnabled(_ name: String, enabled: Bool) async throws {
+    try await request("mcp_toggle", ["serverName": .string(name), "enabled": .bool(enabled)])
+  }
+
+  public func reconnectMcpServer(_ name: String) async throws {
+    try await request("mcp_reconnect", ["serverName": .string(name)])
+  }
+
+  /// Replaces the servers added through this call (not those from config files) with `servers`,
+  /// each an MCP server config such as `["type": "stdio", "command": "npx", "args": [...]]`.
+  public func setMcpServers(_ servers: [String: JSONValue]) async throws -> McpSetServersResult {
+    try decode(McpSetServersResult.self, from: try await request("mcp_set_servers", ["servers": .object(servers)]), subtype: "mcp_set_servers")
+  }
+
+  /// Reloads plugins, skills and their MCP servers from disk after installs or edits.
+  @discardableResult
+  public func reloadPlugins() async throws -> PluginReload {
+    let reload = try decode(PluginReload.self, from: try await request("reload_plugins"), subtype: "reload_plugins")
+    commands = reload.commands
+    return reload
+  }
+
   /// Session totals and plan limits.
   public func usage() async throws -> PlanUsage {
     let payload = try await request("get_usage", ["skip_behaviors": true])

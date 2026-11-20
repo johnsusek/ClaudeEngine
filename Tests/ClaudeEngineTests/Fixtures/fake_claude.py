@@ -45,7 +45,15 @@ def control(request_id, request):
       success(request_id, {"canRewind": True, "skippedLinks": 0, "echo": request["user_message_id"]})
   elif subtype == "interrupt":
     success(request_id, {"still_queued": ["q-1"]})
-  elif subtype in ("set_model", "set_permission_mode", "set_max_thinking_tokens"):
+  elif subtype == "mcp_toggle" and request["serverName"] != "files":
+    error(request_id, "Server not found: " + request["serverName"])
+  elif subtype == "mcp_set_servers":
+    success(request_id, {"added": sorted(request["servers"].keys()), "removed": [], "errors": {}})
+  elif subtype == "reload_plugins":
+    success(request_id, {"commands": [{"name": "fresh", "description": "Fresh", "argumentHint": ""}], "agents": [], "plugins": [{"name": "demo", "path": "/tmp/demo", "version": "1.0.0"}], "mcpServers": [], "error_count": 0})
+  elif subtype == "get_settings":
+    success(request_id, {"effective": {"fastMode": True}, "sources": [], "applied": {"effort": "low"}})
+  elif subtype in ("set_model", "set_permission_mode", "set_max_thinking_tokens", "apply_flag_settings", "mcp_toggle", "mcp_reconnect"):
     success(request_id, {"echo": request})
   elif subtype == "slow":
     pass
@@ -62,6 +70,9 @@ def prompt(text):
   elif text == "commands":
     emit({"type": "system", "subtype": "commands_changed", "commands": [{"name": "compact", "description": "Compact", "argumentHint": ""}, {"name": "review", "description": "Review", "argumentHint": "<pr>", "aliases": ["r"]}], "session_id": session})
     result("commands")
+  elif text.startswith("/compact"):
+    emit({"type": "system", "subtype": "compact_boundary", "compact_metadata": {"trigger": "manual", "pre_tokens": 100}, "instructions": text, "session_id": session})
+    result("compacted")
   elif text == "plan":
     pending_permission["plan-1"] = True
     emit({"type": "control_request", "request_id": "plan-1", "request": {"subtype": "can_use_tool", "tool_name": "ExitPlanMode", "input": {"plan": "Step one", "planFilePath": "/tmp/plan.md"}, "tool_use_id": "toolu_1", "requires_user_interaction": True}})

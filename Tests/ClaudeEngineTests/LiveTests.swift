@@ -119,4 +119,12 @@ struct LiveTests {
     #expect(try String(contentsOf: notes, encoding: .utf8) == "original\n")
     await session.close()
   }
+
+  @Test func realPluginCatalogDecodes() async throws {
+    let cli = ClaudeCLI(installation: try await ClaudeInstallation.locate(), workingDirectory: FileManager.default.temporaryDirectory)
+    let catalog = try await cli.plugins(includeAvailable: true)
+
+    #expect(!catalog.available.isEmpty)
+    #expect(try await !cli.marketplaces().isEmpty)
+  }
 }

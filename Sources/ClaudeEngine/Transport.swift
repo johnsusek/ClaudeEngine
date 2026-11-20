@@ -26,16 +26,9 @@ final class Transport: Sendable {
     let (launchStream, launched) = AsyncThrowingStream.makeStream(of: Void.self)
     var platformOptions = PlatformOptions()
     platformOptions.teardownSequence = [.gracefulShutDown(allowedDurationToNextStep: .seconds(3))]
-    var overrides: [Environment.Key: String?] = [:]
-
-    for (name, value) in environment {
-      guard let key = Environment.Key(rawValue: name) else { continue }
-      overrides[key] = value
-    }
-
     let runTask = Task {
       do {
-        let outcome = try await run(.path(FilePath(executable.path)), arguments: Arguments(arguments), environment: .inherit.updating(overrides), workingDirectory: FilePath(workingDirectory.path), platformOptions: platformOptions, input: .inputWriter, output: .sequence, error: .sequence) { execution in
+        let outcome = try await run(.path(FilePath(executable.path)), arguments: Arguments(arguments), environment: .inherit.updating(environmentOverrides(environment)), workingDirectory: FilePath(workingDirectory.path), platformOptions: platformOptions, input: .inputWriter, output: .sequence, error: .sequence) { execution in
           let writer = execution.standardInputWriter
           launched.finish()
 

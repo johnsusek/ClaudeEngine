@@ -384,6 +384,33 @@ public struct PlanUsage: Sendable, Decodable {
   }
 }
 
+public struct McpSetServersResult: Sendable, Hashable, Decodable {
+  public let added: [String]
+  public let removed: [String]
+  /// Server name to error message.
+  public let errors: [String: String]
+}
+
+public struct PluginReload: Sendable, Decodable {
+  public struct Plugin: Sendable, Decodable, Hashable {
+    public let name: String
+    public let path: String
+    public let source: String?
+    public let version: String?
+  }
+
+  public let commands: [SlashCommand]
+  public let agents: [InitializeInfo.Agent]
+  public let plugins: [Plugin]
+  public let mcpServers: [McpServerStatus]
+  public let errorCount: Int
+
+  private enum CodingKeys: String, CodingKey {
+    case commands, agents, plugins, mcpServers
+    case errorCount = "error_count"
+  }
+}
+
 public struct RewindResult: Sendable, Hashable, Decodable {
   public let canRewind: Bool
   public let error: String?

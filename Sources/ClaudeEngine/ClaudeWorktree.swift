@@ -1,6 +1,4 @@
 import Foundation
-import Subprocess
-import System
 
 /// A git worktree that `claude --worktree` created under `<repo>/.claude/worktrees/`.
 public struct ClaudeWorktree: Sendable, Hashable {
@@ -18,7 +16,7 @@ public struct ClaudeWorktree: Sendable, Hashable {
   }
 
   public static func list(in repository: URL) async throws -> [ClaudeWorktree] {
-    let output = try await git(["worktree", "list", "--porcelain"], in: repository)
+    let output = try await runCommand(git, ["worktree", "list", "--porcelain"], in: repository)
 
     return output.components(separatedBy: "\n\n").compactMap { record in
       var fields: [String: String] = [:]
@@ -36,15 +34,11 @@ public struct ClaudeWorktree: Sendable, Hashable {
 
   /// Removes the worktree, even when locked or dirty, and optionally its branch.
   public func remove(from repository: URL, deletingBranch: Bool) async throws {
-    _ = try await Self.git(["worktree", "remove", "--force", "--force", path.path], in: repository)
+    _ = try await runCommand(Self.git, ["worktree", "remove", "--force", "--force", path.path], in: repository)
 
     guard deletingBranch, let branch else { return }
-    _ = try await Self.git(["branch", "-D", branch], in: repository)
+    _ = try await runCommand(Self.git, ["branch", "-D", branch], in: repository)
   }
 
-  private static func git(_ arguments: [String], in repository: URL) async throws -> String {
-    let result = try await run(.path("/usr/bin/git"), arguments: Arguments(arguments), workingDirectory: FilePath(repository.path), output: .string(limit: 1024 * 1024), error: .string(limit: 64 * 1024))
-    guard result.terminationStatus.isSuccess else { throw EngineError.commandFailed(command: "git " + arguments.joined(separator: " "), stderr: result.standardError) }
-    return result.standardOutput
-  }
+  private static let git = URL(filePath: "/usr/bin/git")
 }
