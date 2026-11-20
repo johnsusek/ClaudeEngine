@@ -131,6 +131,61 @@ struct TranscriptTests {
   }
 }
 
+struct TurnTests {
+  @Test func groupsRecordedTurnAndPairsToolCall() throws {
+    var transcript = Transcript()
+    for message in try fixtureMessages("turn") { transcript.apply(message) }
+    let turn = try #require(transcript.turns.first)
+    let call = try #require(transcript.toolCall("toolu_01358G6u6kYjncpfC8f8GXKE"))
+
+    #expect(transcript.turns.count == 1)
+    #expect(turn.status == .completed)
+    #expect(turn.messageRange == 0..<10)
+    #expect(transcript.messages.count == 11)
+    #expect(turn.toolCallIds == [call.id])
+    #expect(call.name == "Bash")
+    #expect(call.status == .completed)
+    #expect(call.result?.isEmpty == false)
+  }
+
+  @Test func backgroundAgentWakeStartsSecondTurn() throws {
+    var transcript = Transcript()
+    for message in try fixtureMessages("subagent") { transcript.apply(message) }
+    let agentId = "toolu_01SzBwcFJFanzhddtSMrusWd"
+    let inner = try #require(transcript.toolCall("toolu_012vfj8C4LLdC3E3zQq1dyyx"))
+
+    #expect(transcript.turns.count == 2)
+    #expect(transcript.turns[0].messageRange == 0..<16)
+    #expect(transcript.turns[0].toolCallIds == [agentId])
+    #expect(transcript.turns[1].messageRange.lowerBound == 19)
+    #expect(transcript.turns[1].prompt == nil)
+    #expect(transcript.turns.allSatisfy { $0.status == .completed })
+    #expect(transcript.toolCalls.count == 2)
+    #expect(inner.parentToolUseId == agentId)
+    #expect(inner.status == .completed)
+  }
+
+  @Test func replayedPromptsOpenTurnsAndErrorsFail() throws {
+    var transcript = Transcript()
+    let frames: [JSONValue] = [
+      ["type": "user", "isReplay": true, "message": ["role": "user", "content": "Run it"], "parent_tool_use_id": nil],
+      ["type": "assistant", "message": ["id": "m", "model": "x", "content": [["type": "tool_use", "id": "t1", "name": "Bash", "input": ["command": "false"]]]], "parent_tool_use_id": nil],
+      ["type": "user", "message": ["content": [["type": "tool_result", "tool_use_id": "t1", "content": "exit 1", "is_error": true]]], "parent_tool_use_id": nil, "tool_use_result": ["stderr": "exit 1"]],
+      ["type": "result", "subtype": "error_during_execution", "is_error": true, "num_turns": 1, "duration_ms": 5, "duration_api_ms": 4],
+      ["type": "user", "isReplay": true, "message": ["role": "user", "content": "Again"], "parent_tool_use_id": nil]
+    ]
+
+    for frame in frames { transcript.apply(try Message.decode(frame, from: try frame.encoded())) }
+    let call = try #require(transcript.toolCall("t1"))
+
+    #expect(transcript.turns.map(\.status) == [.failed, .running])
+    #expect(transcript.turns.map { $0.prompt?.text } == ["Run it", "Again"])
+    #expect(transcript.turns.map(\.messageRange) == [0..<4, 4..<5])
+    #expect(call.status == .failed)
+    #expect(call.output?["stderr"]?.string == "exit 1")
+  }
+}
+
 struct ExportTests {
   @Test func markdownHasPromptsRepliesAndTools() throws {
     var transcript = Transcript()
