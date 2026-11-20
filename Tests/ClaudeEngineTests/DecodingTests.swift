@@ -55,7 +55,8 @@ struct DecodingTests {
       ["type": "addRules", "rules": [["toolName": "Bash", "ruleContent": "ls"]], "behavior": "allow", "destination": "localSettings"],
       ["type": "setMode", "mode": "acceptEdits", "destination": "session"],
       ["type": "addDirectories", "directories": ["/tmp"], "destination": "session"],
-      ["type": "futureUpdate", "destination": "session", "extra": 1]
+      ["type": "futureUpdate", "destination": "session", "extra": 1],
+      ["type": "addRules", "rules": [["toolName": "Bash"]], "behavior": "futureBehavior", "destination": "session"]
     ]
     let updates = try raw.decode([PermissionUpdate].self)
 
@@ -63,7 +64,16 @@ struct DecodingTests {
     #expect(updates[1] == .setMode(.acceptEdits, destination: .session))
     #expect(updates[2] == .addDirectories(["/tmp"], destination: .session))
     #expect(updates[3] == .unknown(raw.array![3]))
+    #expect(updates[4] == .unknown(raw.array![4]))
     #expect(try JSONValue(encodable: updates) == raw)
+  }
+
+  @Test func permissionRequestSurvivesOddSuggestions() throws {
+    let unmodeled: JSONValue = ["type": "setMode", "mode": "plan", "destination": "futureDestination"]
+    let request = try PermissionRequest(requestId: "perm-1", request: ["tool_name": "Bash", "permission_suggestions": [unmodeled, "not an object"]])
+
+    #expect(request.suggestions == [.unknown(unmodeled), .unknown("not an object")])
+    #expect(try PermissionRequest(requestId: "perm-2", request: ["tool_name": "Bash", "permission_suggestions": nil]).suggestions.isEmpty)
   }
 
   @Test func lineSplitterKeepsUnicodeSeparators() {

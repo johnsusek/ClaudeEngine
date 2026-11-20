@@ -52,34 +52,35 @@ extension PermissionUpdate: Codable {
     case type, rules, behavior, destination, mode, directories
   }
 
+  /// Anything this type does not model, such as a known type with a new field value, decodes as `unknown`.
   public init(from decoder: any Decoder) throws {
+    do {
+      self = try Self.modeled(from: decoder)
+    } catch {
+      self = .unknown(try JSONValue(from: decoder))
+    }
+  }
+
+  private static func modeled(from decoder: any Decoder) throws -> PermissionUpdate {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     let type = try container.decode(String.self, forKey: .type)
-    let destination = try? container.decode(Destination.self, forKey: .destination)
-    guard let destination else {
-      self = .unknown(try JSONValue(from: decoder))
-      return
-    }
+    let destination = try container.decode(Destination.self, forKey: .destination)
 
     switch type {
     case "addRules", "replaceRules", "removeRules":
       let rules = try container.decode([PermissionRule].self, forKey: .rules)
       let behavior = try container.decode(Behavior.self, forKey: .behavior)
-      if type == "addRules" {
-        self = .addRules(rules, behavior: behavior, destination: destination)
-      } else if type == "replaceRules" {
-        self = .replaceRules(rules, behavior: behavior, destination: destination)
-      } else {
-        self = .removeRules(rules, behavior: behavior, destination: destination)
-      }
+      if type == "addRules" { return .addRules(rules, behavior: behavior, destination: destination) }
+      if type == "replaceRules" { return .replaceRules(rules, behavior: behavior, destination: destination) }
+      return .removeRules(rules, behavior: behavior, destination: destination)
     case "setMode":
-      self = .setMode(try container.decode(PermissionMode.self, forKey: .mode), destination: destination)
+      return .setMode(try container.decode(PermissionMode.self, forKey: .mode), destination: destination)
     case "addDirectories":
-      self = .addDirectories(try container.decode([String].self, forKey: .directories), destination: destination)
+      return .addDirectories(try container.decode([String].self, forKey: .directories), destination: destination)
     case "removeDirectories":
-      self = .removeDirectories(try container.decode([String].self, forKey: .directories), destination: destination)
+      return .removeDirectories(try container.decode([String].self, forKey: .directories), destination: destination)
     default:
-      self = .unknown(try JSONValue(from: decoder))
+      throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "Unmodeled permission update: \(type)")
     }
   }
 
@@ -185,7 +186,7 @@ public struct PermissionRequest: Sendable {
     decisionReason = request["decision_reason"]?.string
     blockedPath = request["blocked_path"]?.string
     requiresUserInteraction = request["requires_user_interaction"]?.bool ?? false
-    suggestions = try request["permission_suggestions"]?.decode([PermissionUpdate].self) ?? []
+    suggestions = (try? request["permission_suggestions"]?.decode([PermissionUpdate].self)) ?? []
     raw = request
   }
 }
