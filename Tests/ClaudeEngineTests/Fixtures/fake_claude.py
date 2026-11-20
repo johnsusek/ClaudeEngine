@@ -87,8 +87,13 @@ def prompt(text):
   elif text == "withdraw":
     emit({"type": "control_request", "request_id": "perm-2", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "sleep"}, "tool_use_id": "toolu_2"}})
     threading.Timer(0.2, lambda: (emit({"type": "control_cancel_request", "request_id": "perm-2"}), result("withdrawn"))).start()
+  elif text == "mystery":
+    emit({"type": "control_request", "request_id": "ask-1", "request": {"subtype": "mystery"}})
   elif text == "elicit":
-    emit({"type": "control_request", "request_id": "ask-1", "request": {"subtype": "elicitation", "message": "Pick"}})
+    emit({"type": "control_request", "request_id": "ask-2", "request": {"subtype": "elicitation", "mcp_server_name": "tickets", "message": "Pick a project", "mode": "form", "requested_schema": {"type": "object", "properties": {"project": {"type": "string"}}}, "property_order": ["project"]}})
+  elif text == "dialog":
+    emit({"type": "control_request", "request_id": "dialog-1", "request": {"subtype": "request_user_dialog", "dialog_kind": "refusal_fallback_prompt", "payload": {}}})
+    threading.Timer(0.2, result, ["dialog"]).start()
   elif text == "crash":
     sys.stderr.write("fatal: boom\n")
     sys.stderr.flush()

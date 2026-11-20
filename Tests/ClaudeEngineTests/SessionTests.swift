@@ -4,11 +4,11 @@ import Testing
 
 @Suite(.timeLimit(.minutes(1)))
 struct SessionTests {
-  func makeSession(permissionHandler: PermissionHandler? = nil) throws -> ClaudeSession {
+  func makeSession(permissionHandler: PermissionHandler? = nil, elicitationHandler: ElicitationHandler? = nil) throws -> ClaudeSession {
     let script = try #require(Bundle.module.url(forResource: "fake_claude", withExtension: "py", subdirectory: "Fixtures"))
     var options = SessionOptions(workingDirectory: FileManager.default.temporaryDirectory)
     options.installation = ClaudeInstallation(executable: script, searchPath: "/usr/bin:/bin")
-    return ClaudeSession(options: options, permissionHandler: permissionHandler)
+    return ClaudeSession(options: options, permissionHandler: permissionHandler, elicitationHandler: elicitationHandler)
   }
 
   /// Reads events until `match` returns a value.
@@ -114,7 +114,7 @@ struct SessionTests {
     var withdrawn: String?
 
     let firstResult = await waitFor(&events) { event -> String? in
-      if case .permissionCancelled(let requestId) = event { withdrawn = requestId }
+      if case .requestWithdrawn(let requestId) = event { withdrawn = requestId }
       return resultText(event)
     }
 
@@ -167,7 +167,7 @@ struct SessionTests {
     let session = try makeSession()
     var events = session.events.makeAsyncIterator()
     try await session.start()
-    try await session.send("elicit")
+    try await session.send("mystery")
     var unhandled: JSONValue?
 
     let reply = await waitFor(&events) { event -> JSONValue? in
@@ -176,7 +176,7 @@ struct SessionTests {
       return message.raw["reply"]
     }
 
-    #expect(unhandled?["request"]?["subtype"] == "elicitation")
+    #expect(unhandled?["request"]?["subtype"] == "mystery")
     #expect(reply?["subtype"] == "error")
     #expect(reply?["request_id"] == "ask-1")
     await session.close()

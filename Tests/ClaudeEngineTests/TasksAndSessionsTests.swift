@@ -72,3 +72,59 @@ extension ClaudeCLITests {
     }
   }
 }
+
+extension SessionTests {
+  func hostReply(_ event: SessionEvent) -> JSONValue? {
+    guard case .message(let message) = event, case .system("host_reply") = message.kind else { return nil }
+    return message.raw["reply"]
+  }
+
+  @Test func elicitationHandlerAnswersForm() async throws {
+    let asked = Recorder<ElicitationRequest>()
+    let session = try makeSession(elicitationHandler: { request in
+      await asked.set(request)
+      return .accept(content: ["project": "ENG"])
+    })
+    var events = session.events.makeAsyncIterator()
+    try await session.start()
+    try await session.send("elicit")
+    let reply = await waitFor(&events, hostReply)
+    let request = try #require(await asked.value)
+
+    #expect(request.serverName == "tickets")
+    #expect(request.mode == .form)
+    #expect(request.propertyOrder == ["project"])
+    #expect(request.requestedSchema?["properties"]?["project"]?["type"] == "string")
+    #expect(reply?["response"] == ["action": "accept", "content": ["project": "ENG"]])
+    await session.close()
+  }
+
+  @Test func elicitationWithoutHandlerDeclines() async throws {
+    let session = try makeSession()
+    var events = session.events.makeAsyncIterator()
+    try await session.start()
+    try await session.send("elicit")
+
+    #expect(await waitFor(&events, hostReply)?["response"] == ["action": "decline"])
+    await session.close()
+  }
+
+  @Test func userDialogsGetNoReply() async throws {
+    let session = try makeSession()
+    var events = session.events.makeAsyncIterator()
+    try await session.start()
+    try await session.send("dialog")
+    var replies = 0
+    var unhandled = 0
+
+    _ = await waitFor(&events) { event -> String? in
+      if hostReply(event) != nil { replies += 1 }
+      if case .unhandledControlRequest = event { unhandled += 1 }
+      return resultText(event)
+    }
+
+    #expect(replies == 0)
+    #expect(unhandled == 1)
+    await session.close()
+  }
+}

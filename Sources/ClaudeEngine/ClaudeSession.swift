@@ -4,8 +4,8 @@ import Subprocess
 public enum SessionEvent: Sendable {
   case message(Message)
   case stderr(String)
-  /// The CLI withdrew a permission request; the handler's task was cancelled.
-  case permissionCancelled(requestId: String)
+  /// The CLI withdrew a permission or elicitation request; the handler's task was cancelled.
+  case requestWithdrawn(requestId: String)
   /// A control request the engine cannot serve. It was answered with an error.
   case unhandledControlRequest(JSONValue)
   /// A frame that failed to parse or decode. Decodable-but-unmodeled frames still arrive as `.message`.
@@ -51,20 +51,24 @@ public actor ClaudeSession {
 
   private let eventSink: AsyncStream<SessionEvent>.Continuation
   private let permissionHandler: PermissionHandler?
+  private let elicitationHandler: ElicitationHandler?
   private var transport: Transport?
   private var started = false
   private var pending: [String: PendingRequest] = [:]
-  private var permissionTasks: [String: Task<Void, Never>] = [:]
+  /// Handler tasks answering CLI requests, by request id.
+  private var hostTasks: [String: Task<Void, Never>] = [:]
   private var pendingPermissionRequests: [String: PermissionRequest] = [:]
   private var permissionOrder: [String] = []
   private var stderrTail: [String] = []
   private var requestCounter = 0
 
   /// Without a permission handler the CLI never asks; tools outside the allow rules are denied.
-  public init(options: SessionOptions, permissionHandler: PermissionHandler? = nil) {
+  /// Without an elicitation handler, MCP servers' questions are declined.
+  public init(options: SessionOptions, permissionHandler: PermissionHandler? = nil, elicitationHandler: ElicitationHandler? = nil) {
     (events, eventSink) = AsyncStream.makeStream(of: SessionEvent.self)
     self.options = options
     self.permissionHandler = permissionHandler
+    self.elicitationHandler = elicitationHandler
   }
 
   deinit {
@@ -318,7 +322,7 @@ public actor ClaudeSession {
     case "control_request":
       handleControlRequest(frame)
     case "control_cancel_request":
-      cancelPermission(frame["request_id"]?.string)
+      withdraw(frame["request_id"]?.string)
     default:
       deliver(frame, line: line)
     }
@@ -376,46 +380,57 @@ public actor ClaudeSession {
 
     let subtype = request["subtype"]?.string ?? ""
 
-    guard subtype == "can_use_tool", let permissionHandler else {
+    switch subtype {
+    case "can_use_tool" where permissionHandler != nil:
+      guard let permissionHandler, let permission = try? PermissionRequest(requestId: requestId, request: request) else {
+        reply(to: requestId, error: "Malformed can_use_tool request")
+        eventSink.yield(.unhandledControlRequest(frame))
+        return
+      }
+
+      pendingPermissionRequests[requestId] = permission
+      permissionOrder.append(requestId)
+      hostTasks[requestId] = Task { [weak self] in
+        let decision = await permissionHandler(permission)
+        await self?.finishHostRequest(requestId, with: Result { try decision.json(for: permission) })
+      }
+    case "elicitation":
+      let elicitation = ElicitationRequest(requestId: requestId, request: request)
+
+      guard let elicitationHandler else {
+        reply(to: requestId, payload: ElicitationResponse.decline.json)
+        eventSink.yield(.unhandledControlRequest(frame))
+        return
+      }
+
+      hostTasks[requestId] = Task { [weak self] in
+        let response = await elicitationHandler(elicitation)
+        await self?.finishHostRequest(requestId, with: .success(response.json))
+      }
+    case "request_user_dialog":
+      // Sent only for dialog kinds the host declared, and this engine declares none; an answer would be discarded.
+      eventSink.yield(.unhandledControlRequest(frame))
+    default:
       reply(to: requestId, error: "Unsupported control request: \(subtype)")
       eventSink.yield(.unhandledControlRequest(frame))
-      return
-    }
-
-    let permission: PermissionRequest
-
-    do {
-      permission = try PermissionRequest(requestId: requestId, request: request)
-    } catch {
-      reply(to: requestId, error: error.localizedDescription)
-      eventSink.yield(.unhandledControlRequest(frame))
-      return
-    }
-
-    pendingPermissionRequests[requestId] = permission
-    permissionOrder.append(requestId)
-    permissionTasks[requestId] = Task { [weak self] in
-      let decision = await permissionHandler(permission)
-      await self?.answer(permission, with: decision)
     }
   }
 
-  private func answer(_ permission: PermissionRequest, with decision: PermissionDecision) {
-    guard permissionTasks.removeValue(forKey: permission.requestId) != nil else { return }
-    forgetPermission(permission.requestId)
+  private func finishHostRequest(_ requestId: String, with result: Result<JSONValue, any Error>) {
+    guard hostTasks.removeValue(forKey: requestId) != nil else { return }
+    forgetPermission(requestId)
 
-    do {
-      reply(to: permission.requestId, payload: try decision.json(for: permission))
-    } catch {
-      reply(to: permission.requestId, error: error.localizedDescription)
+    switch result {
+    case .success(let payload): reply(to: requestId, payload: payload)
+    case .failure(let error): reply(to: requestId, error: error.localizedDescription)
     }
   }
 
-  private func cancelPermission(_ requestId: String?) {
-    guard let requestId, let task = permissionTasks.removeValue(forKey: requestId) else { return }
+  private func withdraw(_ requestId: String?) {
+    guard let requestId, let task = hostTasks.removeValue(forKey: requestId) else { return }
     task.cancel()
     forgetPermission(requestId)
-    eventSink.yield(.permissionCancelled(requestId: requestId))
+    eventSink.yield(.requestWithdrawn(requestId: requestId))
   }
 
   private func forgetPermission(_ requestId: String) {
@@ -466,9 +481,9 @@ public actor ClaudeSession {
 
     pending.removeAll()
 
-    for task in permissionTasks.values { task.cancel() }
+    for task in hostTasks.values { task.cancel() }
 
-    permissionTasks.removeAll()
+    hostTasks.removeAll()
     pendingPermissionRequests.removeAll()
     permissionOrder.removeAll()
     eventSink.yield(.exited(processExit))
