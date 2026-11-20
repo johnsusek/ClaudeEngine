@@ -1,0 +1,110 @@
+import Foundation
+import Testing
+@testable import ClaudeEngine
+
+struct DecodingTests {
+  @Test func decodesRecordedTurn() throws {
+    let url = try #require(Bundle.module.url(forResource: "turn", withExtension: "jsonl", subdirectory: "Fixtures"))
+    let lines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n")
+    var kinds: [String] = []
+    var deltas = ""
+
+    for line in lines {
+      let data = Data(line.utf8)
+      let message = try Message.decode(try JSONDecoder().decode(JSONValue.self, from: data), from: data)
+
+      switch message.kind {
+      case .systemInit(let info):
+        #expect(info.claudeCodeVersion == "2.1.327")
+        #expect(info.permissionMode == .default)
+        kinds.append("init")
+      case .assistant(let assistant):
+        kinds.append("assistant")
+        #expect(!assistant.message.content.isEmpty)
+      case .user(let user):
+        kinds.append("user")
+        guard case .toolResult(let toolUseId, _, let isError) = user.content.first else {
+          Issue.record("expected a tool result")
+          continue
+        }
+        #expect(toolUseId.hasPrefix("toolu_"))
+        #expect(!isError)
+      case .result(let result):
+        kinds.append("result")
+        #expect(result.subtype == "success")
+        #expect(result.stopReason == "end_turn")
+      case .streamEvent(let stream):
+        if case .contentBlockDelta(_, .text(let text)) = stream.event { deltas += text }
+      case .system(let subtype):
+        kinds.append("system:\(subtype)")
+      case .unknown(let type):
+        kinds.append("unknown:\(type)")
+      }
+    }
+
+    #expect(kinds.contains("init"))
+    #expect(kinds.filter { $0 == "assistant" }.count == 2)
+    #expect(kinds.contains("user"))
+    #expect(kinds.contains("result"))
+    #expect(kinds.contains("unknown:rate_limit_event"))
+    #expect(deltas.contains("probe.txt"))
+  }
+
+  @Test func permissionUpdatesRoundTrip() throws {
+    let raw: JSONValue = [
+      ["type": "addRules", "rules": [["toolName": "Bash", "ruleContent": "ls"]], "behavior": "allow", "destination": "localSettings"],
+      ["type": "setMode", "mode": "acceptEdits", "destination": "session"],
+      ["type": "addDirectories", "directories": ["/tmp"], "destination": "session"],
+      ["type": "futureUpdate", "destination": "session", "extra": 1]
+    ]
+    let updates = try raw.decode([PermissionUpdate].self)
+
+    #expect(updates[0] == .addRules([PermissionRule(toolName: "Bash", ruleContent: "ls")], behavior: .allow, destination: .localSettings))
+    #expect(updates[1] == .setMode(.acceptEdits, destination: .session))
+    #expect(updates[2] == .addDirectories(["/tmp"], destination: .session))
+    #expect(updates[3] == .unknown(raw.array![3]))
+    #expect(try JSONValue(encodable: updates) == raw)
+  }
+
+  @Test func lineSplitterKeepsUnicodeSeparators() {
+    var splitter = LineSplitter()
+    let first = splitter.feed(Array("{\"a\":\"x\u{2028}y\"}\n{\"b\"".utf8))
+    let second = splitter.feed(Array(":1}\n\n".utf8))
+
+    #expect(first.map { String(decoding: $0, as: UTF8.self) } == ["{\"a\":\"x\u{2028}y\"}"])
+    #expect(second.map { String(decoding: $0, as: UTF8.self) } == ["{\"b\":1}"])
+  }
+
+  @Test func jsonValueDecodesEveryKind() throws {
+    let value = try JSONDecoder().decode(JSONValue.self, from: Data(#"{"n":null,"b":true,"i":3,"s":"x","a":[1.5],"o":{"k":"v"}}"#.utf8))
+
+    #expect(value["n"] == .null)
+    #expect(value["b"]?.bool == true)
+    #expect(value["i"]?.int == 3)
+    #expect(value["s"]?.string == "x")
+    #expect(value["a"]?.array == [1.5])
+    #expect(value["o"]?["k"]?.string == "v")
+    #expect(try String(decoding: JSONValue.object(["path": "/a/b"]).encoded(), as: UTF8.self) == #"{"path":"/a/b"}"#)
+  }
+
+  @Test func argumentsFollowOptions() {
+    var options = SessionOptions(workingDirectory: URL(filePath: "/tmp"))
+    options.model = "opus"
+    options.resume = "abc"
+    options.forkSession = true
+    options.allowedTools = ["Read", "Bash(ls:*)"]
+    options.additionalDirectories = [URL(filePath: "/var/data")]
+    options.mcpConfigs = ["a.json", "b.json"]
+    options.extraArguments = ["--debug"]
+    let withPrompts = options.arguments(permissionPrompts: true)
+
+    #expect(Array(withPrompts.prefix(6)) == ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"])
+    #expect(withPrompts.contains("--include-partial-messages"))
+    #expect(withPrompts.joined(separator: " ").contains("--permission-prompt-tool stdio"))
+    #expect(withPrompts.joined(separator: " ").contains("--model opus --resume abc"))
+    #expect(withPrompts.joined(separator: " ").contains("--allowedTools Read,Bash(ls:*)"))
+    #expect(withPrompts.joined(separator: " ").contains("--fork-session --add-dir /var/data --mcp-config a.json --mcp-config b.json"))
+    #expect(withPrompts.last == "--debug")
+    #expect(!options.arguments(permissionPrompts: false).contains("--permission-prompt-tool"))
+  }
+}

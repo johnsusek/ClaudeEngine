@@ -1,0 +1,173 @@
+import Foundation
+
+/// One stream-json message from the CLI that is not part of the control protocol.
+/// `raw` always holds the full frame, so fields the typed models skip stay reachable.
+public struct Message: Sendable {
+  public enum Kind: Sendable {
+    case systemInit(SystemInit)
+    case system(subtype: String)
+    case assistant(AssistantMessage)
+    case user(UserMessage)
+    case result(ResultMessage)
+    case streamEvent(StreamEvent)
+    case unknown(type: String)
+  }
+
+  public let kind: Kind
+  public let raw: JSONValue
+
+  public var type: String { raw["type"]?.string ?? "" }
+  public var sessionId: String? { raw["session_id"]?.string }
+  public var uuid: String? { raw["uuid"]?.string }
+
+  /// Decodes a frame. Unknown types become `.unknown`; a known type that fails to decode throws.
+  static func decode(_ raw: JSONValue, from data: Data) throws -> Message {
+    let decoder = JSONDecoder()
+    let type = raw["type"]?.string ?? ""
+    let kind: Kind
+
+    switch type {
+    case "system" where raw["subtype"]?.string == "init":
+      kind = .systemInit(try decoder.decode(SystemInit.self, from: data))
+    case "system":
+      kind = .system(subtype: raw["subtype"]?.string ?? "")
+    case "assistant":
+      kind = .assistant(try decoder.decode(AssistantMessage.self, from: data))
+    case "user":
+      kind = .user(try decoder.decode(UserMessage.self, from: data))
+    case "result":
+      kind = .result(try decoder.decode(ResultMessage.self, from: data))
+    case "stream_event":
+      kind = .streamEvent(try decoder.decode(StreamEvent.self, from: data))
+    default:
+      kind = .unknown(type: type)
+    }
+
+    return Message(kind: kind, raw: raw)
+  }
+}
+
+/// `system/init`, sent once per process when the first turn starts.
+public struct SystemInit: Sendable, Decodable {
+  public struct McpServer: Sendable, Decodable, Hashable {
+    public let name: String
+    public let status: String
+  }
+
+  public let sessionId: String
+  public let cwd: String
+  public let model: String
+  public let permissionMode: PermissionMode
+  public let tools: [String]
+  public let mcpServers: [McpServer]
+  public let slashCommands: [String]
+  public let skills: [String]?
+  public let agents: [String]?
+  public let outputStyle: String
+  public let apiKeySource: String
+  public let claudeCodeVersion: String
+  public let capabilities: [String]?
+
+  private enum CodingKeys: String, CodingKey {
+    case cwd, model, permissionMode, tools, skills, agents, apiKeySource, capabilities
+    case sessionId = "session_id"
+    case mcpServers = "mcp_servers"
+    case slashCommands = "slash_commands"
+    case outputStyle = "output_style"
+    case claudeCodeVersion = "claude_code_version"
+  }
+}
+
+public struct Usage: Sendable, Decodable, Hashable {
+  public let inputTokens: Int?
+  public let outputTokens: Int?
+  public let cacheCreationInputTokens: Int?
+  public let cacheReadInputTokens: Int?
+
+  private enum CodingKeys: String, CodingKey {
+    case inputTokens = "input_tokens"
+    case outputTokens = "output_tokens"
+    case cacheCreationInputTokens = "cache_creation_input_tokens"
+    case cacheReadInputTokens = "cache_read_input_tokens"
+  }
+}
+
+/// A complete assistant message. With partial messages on, its text already arrived as stream events.
+public struct AssistantMessage: Sendable, Decodable {
+  public struct Body: Sendable, Decodable {
+    public let id: String
+    public let model: String
+    public let content: [ContentBlock]
+    public let stopReason: String?
+    public let usage: Usage?
+
+    private enum CodingKeys: String, CodingKey {
+      case id, model, content, usage
+      case stopReason = "stop_reason"
+    }
+  }
+
+  public let message: Body
+  public let parentToolUseId: String?
+
+  private enum CodingKeys: String, CodingKey {
+    case message
+    case parentToolUseId = "parent_tool_use_id"
+  }
+}
+
+/// A user turn: tool results the CLI produced, or a replayed prompt.
+public struct UserMessage: Sendable, Decodable {
+  public let content: [ContentBlock]
+  public let parentToolUseId: String?
+  public let toolUseResult: JSONValue?
+
+  private enum CodingKeys: String, CodingKey {
+    case message
+    case parentToolUseId = "parent_tool_use_id"
+    case toolUseResult = "tool_use_result"
+  }
+
+  private enum BodyKeys: String, CodingKey {
+    case content
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    let body = try container.nestedContainer(keyedBy: BodyKeys.self, forKey: .message)
+    parentToolUseId = try container.decodeIfPresent(String.self, forKey: .parentToolUseId)
+    toolUseResult = try container.decodeIfPresent(JSONValue.self, forKey: .toolUseResult)
+
+    if let text = try? body.decode(String.self, forKey: .content) {
+      content = [.text(text)]
+      return
+    }
+
+    content = try body.decode([ContentBlock].self, forKey: .content)
+  }
+}
+
+/// End of a turn.
+public struct ResultMessage: Sendable, Decodable {
+  public let subtype: String
+  public let isError: Bool
+  public let result: String?
+  public let errors: [String]?
+  public let stopReason: String?
+  public let numTurns: Int
+  public let durationMs: Int
+  public let durationApiMs: Int
+  /// A client-side estimate; subscription users are not billed this amount.
+  public let totalCostUsd: Double?
+  public let usage: Usage?
+
+  private enum CodingKeys: String, CodingKey {
+    case subtype, result, errors, usage
+    case isError = "is_error"
+    case stopReason = "stop_reason"
+    case numTurns = "num_turns"
+    case durationMs = "duration_ms"
+    case durationApiMs = "duration_api_ms"
+    case totalCostUsd = "total_cost_usd"
+  }
+}

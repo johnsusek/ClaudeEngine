@@ -1,0 +1,120 @@
+import Foundation
+import Subprocess
+import System
+
+/// A running CLI process with NDJSON frames on stdin and stdout.
+final class Transport: Sendable {
+  typealias LineHandler = @Sendable (Data) async -> Void
+  typealias StderrHandler = @Sendable (String) async -> Void
+  typealias ExitHandler = @Sendable (TerminationStatus?, (any Error)?) async -> Void
+
+  private let outbox: AsyncStream<Data>.Continuation
+  private let runTask: Task<Void, Never>
+
+  private init(outbox: AsyncStream<Data>.Continuation, runTask: Task<Void, Never>) {
+    self.outbox = outbox
+    self.runTask = runTask
+  }
+
+  /// Starts the process and returns once it is running. Launch failures throw here;
+  /// everything after launch arrives through the handlers, ending with exactly one `onExit`.
+  static func launch(executable: URL, arguments: [String], environment: [String: String], workingDirectory: URL, onLine: @escaping LineHandler, onStderr: @escaping StderrHandler, onExit: @escaping ExitHandler) async throws -> Transport {
+    // A write to a pipe whose reader has exited would otherwise kill the host app.
+    signal(SIGPIPE, SIG_IGN)
+
+    let (outboxStream, outbox) = AsyncStream.makeStream(of: Data.self)
+    let (launchStream, launched) = AsyncThrowingStream.makeStream(of: Void.self)
+    var platformOptions = PlatformOptions()
+    platformOptions.teardownSequence = [.gracefulShutDown(allowedDurationToNextStep: .seconds(3))]
+    var overrides: [Environment.Key: String?] = [:]
+
+    for (name, value) in environment {
+      guard let key = Environment.Key(rawValue: name) else { continue }
+      overrides[key] = value
+    }
+
+    let runTask = Task {
+      do {
+        let outcome = try await run(.path(FilePath(executable.path)), arguments: Arguments(arguments), environment: .inherit.updating(overrides), workingDirectory: FilePath(workingDirectory.path), platformOptions: platformOptions, input: .inputWriter, output: .sequence, error: .sequence) { execution in
+          let writer = execution.standardInputWriter
+          launched.finish()
+
+          try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+              // Write failures mean the process is gone; stdout closing reports the exit.
+              for await frame in outboxStream {
+                guard (try? await writer.write(Array(frame))) != nil else { break }
+              }
+              try? await writer.finish()
+            }
+
+            group.addTask {
+              var splitter = LineSplitter()
+
+              for try await chunk in execution.standardError {
+                for line in chunk.withUnsafeBytes({ splitter.feed($0) }) { await onStderr(String(decoding: line, as: UTF8.self)) }
+              }
+            }
+
+            var splitter = LineSplitter()
+
+            for try await chunk in execution.standardOutput {
+              for line in chunk.withUnsafeBytes({ splitter.feed($0) }) { await onLine(Data(line)) }
+            }
+
+            outbox.finish()
+            try await group.waitForAll()
+          }
+        }
+        await onExit(outcome.terminationStatus, nil)
+      } catch {
+        launched.finish(throwing: error)
+        outbox.finish()
+        await onExit(nil, error)
+      }
+    }
+
+    for try await _ in launchStream {}
+    return Transport(outbox: outbox, runTask: runTask)
+  }
+
+  func send(_ frame: JSONValue) throws {
+    outbox.yield(try frame.encoded() + [0x0A])
+  }
+
+  /// Closes stdin once queued frames are written; the CLI exits after its current turn.
+  func finishInput() {
+    outbox.finish()
+  }
+
+  /// Sends SIGTERM, then SIGKILL after three seconds.
+  func terminate() {
+    runTask.cancel()
+  }
+
+  func waitForExit() async {
+    await runTask.value
+  }
+}
+
+/// Splits a byte stream on newlines. Avoids `AsyncLineSequence`, which also splits
+/// on U+2028 and U+2029, both legal unescaped inside JSON strings.
+struct LineSplitter {
+  private var pending: [UInt8] = []
+
+  mutating func feed(_ bytes: some Sequence<UInt8>) -> [[UInt8]] {
+    var lines: [[UInt8]] = []
+
+    for byte in bytes {
+      guard byte == 0x0A else {
+        pending.append(byte)
+        continue
+      }
+
+      if !pending.isEmpty { lines.append(pending) }
+      pending.removeAll(keepingCapacity: true)
+    }
+
+    return lines
+  }
+}

@@ -1,0 +1,359 @@
+import Foundation
+import Subprocess
+
+public enum SessionEvent: Sendable {
+  case message(Message)
+  case stderr(String)
+  /// The CLI withdrew a permission request; the handler's task was cancelled.
+  case permissionCancelled(requestId: String)
+  /// A control request the engine cannot serve. It was answered with an error.
+  case unhandledControlRequest(JSONValue)
+  /// A frame that failed to parse or decode. Decodable-but-unmodeled frames still arrive as `.message`.
+  case protocolError(String, frame: String)
+  /// Always the last event.
+  case exited(ProcessExit)
+}
+
+public struct ProcessExit: Sendable, Hashable {
+  public let code: Int32?
+  public let signal: Int32?
+  /// Set when the process failed to run or was torn down rather than exiting on its own.
+  public let failure: String?
+  public let stderr: String
+}
+
+/// One persistent `claude` process speaking stream-json and the control protocol.
+public actor ClaudeSession {
+  public nonisolated let events: AsyncStream<SessionEvent>
+  public nonisolated let options: SessionOptions
+  public private(set) var initializeInfo: InitializeInfo?
+  /// Arrives with the first turn, not at launch.
+  public private(set) var systemInit: SystemInit?
+  public private(set) var exit: ProcessExit?
+
+  private struct PendingRequest {
+    let subtype: String
+    let continuation: CheckedContinuation<JSONValue, any Error>
+    let timeout: Task<Void, Never>
+  }
+
+  private let eventSink: AsyncStream<SessionEvent>.Continuation
+  private let permissionHandler: PermissionHandler?
+  private var transport: Transport?
+  private var started = false
+  private var pending: [String: PendingRequest] = [:]
+  private var permissionTasks: [String: Task<Void, Never>] = [:]
+  private var stderrTail: [String] = []
+  private var requestCounter = 0
+
+  /// Without a permission handler the CLI never asks; tools outside the allow rules are denied.
+  public init(options: SessionOptions, permissionHandler: PermissionHandler? = nil) {
+    (events, eventSink) = AsyncStream.makeStream(of: SessionEvent.self)
+    self.options = options
+    self.permissionHandler = permissionHandler
+  }
+
+  deinit {
+    transport?.terminate()
+  }
+
+  /// Launches the CLI and runs the `initialize` handshake. A session runs one process;
+  /// after it exits, create a new session (with `resume`) to continue.
+  @discardableResult
+  public func start() async throws -> InitializeInfo {
+    guard !started else { throw EngineError.alreadyStarted }
+    started = true
+
+    var installation = options.installation
+
+    if installation == nil {
+      do {
+        installation = try await ClaudeInstallation.locate()
+      } catch {
+        processExited(status: nil, error: error)
+        throw error
+      }
+    }
+
+    guard let installation else { throw EngineError.notRunning }
+
+    var environment = options.environment
+    environment["PATH"] = environment["PATH"] ?? installation.searchPath
+
+    transport = try await Transport.launch(
+      executable: installation.executable,
+      arguments: options.arguments(permissionPrompts: permissionHandler != nil),
+      environment: environment,
+      workingDirectory: options.workingDirectory,
+      onLine: { [weak self] line in await self?.receive(line) },
+      onStderr: { [weak self] line in await self?.receiveStderr(line) },
+      onExit: { [weak self] status, error in await self?.processExited(status: status, error: error) }
+    )
+
+    do {
+      let info = try decode(InitializeInfo.self, from: try await request("initialize"), subtype: "initialize")
+      initializeInfo = info
+      return info
+    } catch {
+      transport?.terminate()
+      throw error
+    }
+  }
+
+  /// Queues a user message and returns its uuid. Messages sent mid-turn run after it.
+  @discardableResult
+  public func send(_ blocks: [InputBlock]) throws -> String {
+    guard let transport else { throw EngineError.notRunning }
+    let uuid = UUID().uuidString.lowercased()
+    try transport.send(["type": "user", "uuid": .string(uuid), "parent_tool_use_id": nil, "message": ["role": "user", "content": .array(blocks.map(\.json))]])
+    return uuid
+  }
+
+  @discardableResult
+  public func send(_ text: String) throws -> String {
+    try send([.text(text)])
+  }
+
+  /// Stops the running turn. `cancelQueued` also drops queued messages.
+  @discardableResult
+  public func interrupt(cancelQueued: Bool = false) async throws -> InterruptReceipt {
+    let fields: [String: JSONValue] = cancelQueued ? ["cancel_queued": true] : [:]
+    return try decode(InterruptReceipt.self, from: try await request("interrupt", fields), subtype: "interrupt")
+  }
+
+  /// Nil returns to the session's default model.
+  public func setModel(_ model: String?) async throws {
+    try await request("set_model", ["model": model.map(JSONValue.string) ?? .null])
+  }
+
+  public func setPermissionMode(_ mode: PermissionMode) async throws {
+    try await request("set_permission_mode", ["mode": .string(mode.rawValue)])
+  }
+
+  /// Nil returns to the session's default budget.
+  public func setMaxThinkingTokens(_ tokens: Int?) async throws {
+    try await request("set_max_thinking_tokens", ["max_thinking_tokens": tokens.map { JSONValue.number(Double($0)) } ?? .null])
+  }
+
+  /// `summary` skips the per-category token-count API calls.
+  public func contextUsage(summary: Bool = false) async throws -> ContextUsage {
+    try decode(ContextUsage.self, from: try await request("get_context_usage", ["detail": summary ? "summary" : "full"]), subtype: "get_context_usage")
+  }
+
+  public func mcpStatus() async throws -> [McpServerStatus] {
+    let payload = try await request("mcp_status")
+    return try decode([McpServerStatus].self, from: payload["mcpServers"] ?? [], subtype: "mcp_status")
+  }
+
+  /// Sends any control request and returns the success payload. Use for subtypes this type does not wrap.
+  @discardableResult
+  public func request(_ subtype: String, _ fields: [String: JSONValue] = [:], timeout: Duration = .seconds(60)) async throws -> JSONValue {
+    guard let transport else { throw EngineError.notRunning }
+    requestCounter += 1
+    let requestId = "req_\(requestCounter)"
+    var body = fields
+    body["subtype"] = .string(subtype)
+    let frame: JSONValue = ["type": "control_request", "request_id": .string(requestId), "request": .object(body)]
+
+    return try await withCheckedThrowingContinuation { continuation in
+      let timeoutTask = Task { [weak self] in
+        try? await Task.sleep(for: timeout)
+        guard !Task.isCancelled else { return }
+        await self?.fail(requestId, with: EngineError.timeout(subtype: subtype))
+      }
+      pending[requestId] = PendingRequest(subtype: subtype, continuation: continuation, timeout: timeoutTask)
+
+      do {
+        try transport.send(frame)
+      } catch {
+        fail(requestId, with: error)
+      }
+    }
+  }
+
+  /// Closes stdin and waits for the CLI to exit, terminating it after `timeout`.
+  public func close(timeout: Duration = .seconds(10)) async {
+    guard let transport else { return }
+    transport.finishInput()
+
+    let exitedInTime = await withTaskGroup(of: Bool.self) { group in
+      group.addTask {
+        await transport.waitForExit()
+        return true
+      }
+      group.addTask {
+        try? await Task.sleep(for: timeout)
+        return false
+      }
+      let first = await group.next() ?? false
+      group.cancelAll()
+      return first
+    }
+
+    if !exitedInTime { transport.terminate() }
+
+    await transport.waitForExit()
+  }
+
+  // MARK: - Inbound
+
+  private func receive(_ line: Data) {
+    let frame: JSONValue
+
+    do {
+      frame = try JSONDecoder().decode(JSONValue.self, from: line)
+    } catch {
+      eventSink.yield(.protocolError("Invalid JSON: \(error)", frame: String(decoding: line, as: UTF8.self)))
+      return
+    }
+
+    switch frame["type"]?.string {
+    case "control_response":
+      resolve(frame["response"] ?? .null, frame: line)
+    case "control_request":
+      handleControlRequest(frame)
+    case "control_cancel_request":
+      cancelPermission(frame["request_id"]?.string)
+    default:
+      deliver(frame, line: line)
+    }
+  }
+
+  private func deliver(_ frame: JSONValue, line: Data) {
+    do {
+      let message = try Message.decode(frame, from: line)
+      if case .systemInit(let info) = message.kind { systemInit = info }
+      eventSink.yield(.message(message))
+    } catch {
+      let type = frame["type"]?.string ?? ""
+      eventSink.yield(.protocolError("Could not decode \(type): \(error)", frame: String(decoding: line, as: UTF8.self)))
+      eventSink.yield(.message(Message(kind: .unknown(type: type), raw: frame)))
+    }
+  }
+
+  private func resolve(_ response: JSONValue, frame: Data) {
+    guard let requestId = response["request_id"]?.string, let entry = pending.removeValue(forKey: requestId) else {
+      eventSink.yield(.protocolError("control_response for an unknown request", frame: String(decoding: frame, as: UTF8.self)))
+      return
+    }
+
+    entry.timeout.cancel()
+
+    guard response["subtype"]?.string == "success" else {
+      entry.continuation.resume(throwing: EngineError.controlError(subtype: entry.subtype, message: response["error"]?.string ?? "Unknown error", code: response["error_code"]?.string))
+      return
+    }
+
+    entry.continuation.resume(returning: response["response"] ?? [:])
+  }
+
+  private func fail(_ requestId: String, with error: any Error) {
+    guard let entry = pending.removeValue(forKey: requestId) else { return }
+    entry.timeout.cancel()
+    entry.continuation.resume(throwing: error)
+  }
+
+  private func handleControlRequest(_ frame: JSONValue) {
+    guard let requestId = frame["request_id"]?.string, let request = frame["request"] else {
+      eventSink.yield(.protocolError("control_request without request_id", frame: (try? String(decoding: frame.encoded(), as: UTF8.self)) ?? ""))
+      return
+    }
+
+    let subtype = request["subtype"]?.string ?? ""
+
+    guard subtype == "can_use_tool", let permissionHandler else {
+      reply(to: requestId, error: "Unsupported control request: \(subtype)")
+      eventSink.yield(.unhandledControlRequest(frame))
+      return
+    }
+
+    let permission: PermissionRequest
+
+    do {
+      permission = try PermissionRequest(requestId: requestId, request: request)
+    } catch {
+      reply(to: requestId, error: error.localizedDescription)
+      eventSink.yield(.unhandledControlRequest(frame))
+      return
+    }
+
+    permissionTasks[requestId] = Task { [weak self] in
+      let decision = await permissionHandler(permission)
+      await self?.answer(permission, with: decision)
+    }
+  }
+
+  private func answer(_ permission: PermissionRequest, with decision: PermissionDecision) {
+    guard permissionTasks.removeValue(forKey: permission.requestId) != nil else { return }
+
+    do {
+      reply(to: permission.requestId, payload: try decision.json(for: permission))
+    } catch {
+      reply(to: permission.requestId, error: error.localizedDescription)
+    }
+  }
+
+  private func cancelPermission(_ requestId: String?) {
+    guard let requestId, let task = permissionTasks.removeValue(forKey: requestId) else { return }
+    task.cancel()
+    eventSink.yield(.permissionCancelled(requestId: requestId))
+  }
+
+  private func reply(to requestId: String, payload: JSONValue) {
+    write(["type": "control_response", "response": ["subtype": "success", "request_id": .string(requestId), "response": payload]])
+  }
+
+  private func reply(to requestId: String, error: String) {
+    write(["type": "control_response", "response": ["subtype": "error", "request_id": .string(requestId), "error": .string(error)]])
+  }
+
+  private func write(_ frame: JSONValue) {
+    do {
+      try transport?.send(frame)
+    } catch {
+      eventSink.yield(.protocolError("Could not encode reply: \(error)", frame: ""))
+    }
+  }
+
+  private func receiveStderr(_ line: String) {
+    stderrTail.append(line)
+    if stderrTail.count > 40 { stderrTail.removeFirst() }
+    eventSink.yield(.stderr(line))
+  }
+
+  private func processExited(status: TerminationStatus?, error: (any Error)?) {
+    transport = nil
+    let stderr = stderrTail.joined(separator: "\n")
+    var processExit = ProcessExit(code: nil, signal: nil, failure: error.map { "\($0)" }, stderr: stderr)
+
+    switch status {
+    case .exited(let code): processExit = ProcessExit(code: code, signal: nil, failure: nil, stderr: stderr)
+    case .signaled(let signal): processExit = ProcessExit(code: nil, signal: signal, failure: nil, stderr: stderr)
+    case nil: break
+    }
+
+    exit = processExit
+    let failure = EngineError.processExited(code: processExit.code ?? processExit.signal ?? -1, signaled: processExit.signal != nil, stderr: processExit.failure ?? stderr)
+
+    for entry in pending.values {
+      entry.timeout.cancel()
+      entry.continuation.resume(throwing: failure)
+    }
+
+    pending.removeAll()
+
+    for task in permissionTasks.values { task.cancel() }
+
+    permissionTasks.removeAll()
+    eventSink.yield(.exited(processExit))
+    eventSink.finish()
+  }
+
+  private func decode<Model: Decodable>(_ type: Model.Type, from payload: JSONValue, subtype: String) throws -> Model {
+    do {
+      return try payload.decode(type)
+    } catch {
+      throw EngineError.invalidResponse("\(subtype): \(error)")
+    }
+  }
+}

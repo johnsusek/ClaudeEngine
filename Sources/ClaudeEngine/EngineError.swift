@@ -1,0 +1,28 @@
+import Foundation
+
+public enum EngineError: Error, Sendable, Equatable {
+  /// No `claude` executable on the login shell's PATH.
+  case executableNotFound(searchPath: String)
+  case alreadyStarted
+  case notRunning
+  /// The CLI exited; `stderr` holds its last lines.
+  case processExited(code: Int32, signaled: Bool, stderr: String)
+  /// The CLI answered a control request with an error.
+  case controlError(subtype: String, message: String, code: String?)
+  case timeout(subtype: String)
+  case invalidResponse(String)
+}
+
+extension EngineError: LocalizedError {
+  public var errorDescription: String? {
+    switch self {
+    case .executableNotFound(let searchPath): "claude was not found on PATH: \(searchPath)"
+    case .alreadyStarted: "The session is already running."
+    case .notRunning: "The session is not running."
+    case .processExited(let code, let signaled, let stderr): "claude \(signaled ? "was killed by signal" : "exited with code") \(code). \(stderr)"
+    case .controlError(let subtype, let message, _): "\(subtype) failed: \(message)"
+    case .timeout(let subtype): "\(subtype) timed out."
+    case .invalidResponse(let detail): "Invalid response from claude: \(detail)"
+    }
+  }
+}

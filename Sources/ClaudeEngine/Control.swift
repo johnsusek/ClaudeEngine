@@ -1,0 +1,285 @@
+import Foundation
+
+/// A permission mode. Open-ended so a mode added by a newer CLI still decodes.
+public struct PermissionMode: RawRepresentable, Sendable, Hashable, Codable {
+  public let rawValue: String
+  public init(rawValue: String) { self.rawValue = rawValue }
+  public init(from decoder: any Decoder) throws { rawValue = try decoder.singleValueContainer().decode(String.self) }
+  public func encode(to encoder: any Encoder) throws {
+    var container = encoder.singleValueContainer()
+    try container.encode(rawValue)
+  }
+
+  public static let `default` = PermissionMode(rawValue: "default")
+  public static let acceptEdits = PermissionMode(rawValue: "acceptEdits")
+  public static let bypassPermissions = PermissionMode(rawValue: "bypassPermissions")
+  public static let plan = PermissionMode(rawValue: "plan")
+  public static let dontAsk = PermissionMode(rawValue: "dontAsk")
+  public static let auto = PermissionMode(rawValue: "auto")
+}
+
+public struct PermissionRule: Sendable, Hashable, Codable {
+  public var toolName: String
+  public var ruleContent: String?
+
+  public init(toolName: String, ruleContent: String? = nil) {
+    self.toolName = toolName
+    self.ruleContent = ruleContent
+  }
+}
+
+/// A change to permission rules, offered by the CLI as a suggestion and sent back with an allow decision.
+public enum PermissionUpdate: Sendable, Hashable {
+  public enum Destination: String, Sendable, Codable {
+    case userSettings, projectSettings, localSettings, session, cliArg
+  }
+
+  public enum Behavior: String, Sendable, Codable {
+    case allow, deny, ask
+  }
+
+  case addRules([PermissionRule], behavior: Behavior, destination: Destination)
+  case replaceRules([PermissionRule], behavior: Behavior, destination: Destination)
+  case removeRules([PermissionRule], behavior: Behavior, destination: Destination)
+  case setMode(PermissionMode, destination: Destination)
+  case addDirectories([String], destination: Destination)
+  case removeDirectories([String], destination: Destination)
+  case unknown(JSONValue)
+}
+
+extension PermissionUpdate: Codable {
+  private enum CodingKeys: String, CodingKey {
+    case type, rules, behavior, destination, mode, directories
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    let type = try container.decode(String.self, forKey: .type)
+    let destination = try? container.decode(Destination.self, forKey: .destination)
+    guard let destination else {
+      self = .unknown(try JSONValue(from: decoder))
+      return
+    }
+
+    switch type {
+    case "addRules", "replaceRules", "removeRules":
+      let rules = try container.decode([PermissionRule].self, forKey: .rules)
+      let behavior = try container.decode(Behavior.self, forKey: .behavior)
+      if type == "addRules" {
+        self = .addRules(rules, behavior: behavior, destination: destination)
+      } else if type == "replaceRules" {
+        self = .replaceRules(rules, behavior: behavior, destination: destination)
+      } else {
+        self = .removeRules(rules, behavior: behavior, destination: destination)
+      }
+    case "setMode":
+      self = .setMode(try container.decode(PermissionMode.self, forKey: .mode), destination: destination)
+    case "addDirectories":
+      self = .addDirectories(try container.decode([String].self, forKey: .directories), destination: destination)
+    case "removeDirectories":
+      self = .removeDirectories(try container.decode([String].self, forKey: .directories), destination: destination)
+    default:
+      self = .unknown(try JSONValue(from: decoder))
+    }
+  }
+
+  public func encode(to encoder: any Encoder) throws {
+    if case .unknown(let raw) = self {
+      try raw.encode(to: encoder)
+      return
+    }
+
+    var container = encoder.container(keyedBy: CodingKeys.self)
+
+    switch self {
+    case .addRules(let rules, let behavior, let destination), .replaceRules(let rules, let behavior, let destination), .removeRules(let rules, let behavior, let destination):
+      try container.encode(rules, forKey: .rules)
+      try container.encode(behavior, forKey: .behavior)
+      try container.encode(destination, forKey: .destination)
+    case .setMode(let mode, let destination):
+      try container.encode(mode, forKey: .mode)
+      try container.encode(destination, forKey: .destination)
+    case .addDirectories(let directories, let destination), .removeDirectories(let directories, let destination):
+      try container.encode(directories, forKey: .directories)
+      try container.encode(destination, forKey: .destination)
+    case .unknown:
+      break
+    }
+
+    try container.encode(typeName, forKey: .type)
+  }
+
+  private var typeName: String {
+    switch self {
+    case .addRules: "addRules"
+    case .replaceRules: "replaceRules"
+    case .removeRules: "removeRules"
+    case .setMode: "setMode"
+    case .addDirectories: "addDirectories"
+    case .removeDirectories: "removeDirectories"
+    case .unknown(let raw): raw["type"]?.string ?? ""
+    }
+  }
+}
+
+/// The CLI asking the host whether a tool call may run.
+public struct PermissionRequest: Sendable {
+  public let requestId: String
+  public let toolName: String
+  public let displayName: String?
+  public let input: JSONValue
+  public let toolUseId: String?
+  public let agentId: String?
+  public let description: String?
+  public let decisionReason: String?
+  public let blockedPath: String?
+  public let suggestions: [PermissionUpdate]
+  public let raw: JSONValue
+
+  init(requestId: String, request: JSONValue) throws {
+    guard let toolName = request["tool_name"]?.string else { throw EngineError.invalidResponse("can_use_tool without tool_name") }
+    self.requestId = requestId
+    self.toolName = toolName
+    displayName = request["display_name"]?.string
+    input = request["input"] ?? [:]
+    toolUseId = request["tool_use_id"]?.string
+    agentId = request["agent_id"]?.string
+    description = request["description"]?.string
+    decisionReason = request["decision_reason"]?.string
+    blockedPath = request["blocked_path"]?.string
+    suggestions = try request["permission_suggestions"]?.decode([PermissionUpdate].self) ?? []
+    raw = request
+  }
+}
+
+public enum PermissionDecision: Sendable, Hashable {
+  /// `updatedInput` replaces the tool input; nil runs the original input.
+  case allow(updatedInput: JSONValue? = nil, updatedPermissions: [PermissionUpdate] = [])
+  /// `interrupt` also stops the turn.
+  case deny(message: String, interrupt: Bool = false)
+
+  func json(for request: PermissionRequest) throws -> JSONValue {
+    var fields: [String: JSONValue] = [:]
+
+    switch self {
+    case .allow(let updatedInput, let updatedPermissions):
+      fields["behavior"] = "allow"
+      fields["updatedInput"] = updatedInput ?? request.input
+      if !updatedPermissions.isEmpty { fields["updatedPermissions"] = try JSONValue(encodable: updatedPermissions) }
+    case .deny(let message, let interrupt):
+      fields["behavior"] = "deny"
+      fields["message"] = .string(message)
+      if interrupt { fields["interrupt"] = true }
+    }
+
+    if let toolUseId = request.toolUseId { fields["toolUseID"] = .string(toolUseId) }
+    return .object(fields)
+  }
+}
+
+public typealias PermissionHandler = @Sendable (PermissionRequest) async -> PermissionDecision
+
+/// The `initialize` reply: what this CLI offers before any turn runs.
+public struct InitializeInfo: Sendable, Decodable {
+  public struct Command: Sendable, Decodable, Hashable {
+    public let name: String
+    public let description: String
+    public let argumentHint: String
+    public let aliases: [String]?
+  }
+
+  public struct Agent: Sendable, Decodable, Hashable {
+    public let name: String
+    public let description: String
+    public let model: String?
+  }
+
+  public struct Model: Sendable, Decodable, Hashable {
+    public let value: String
+    public let displayName: String
+    public let description: String
+    public let resolvedModel: String?
+    public let supportedEffortLevels: [String]?
+    public let supportsFastMode: Bool?
+    public let supportsAutoMode: Bool?
+  }
+
+  public struct Account: Sendable, Decodable, Hashable {
+    public let email: String?
+    public let organization: String?
+    public let subscriptionType: String?
+    public let tokenSource: String?
+    public let apiKeySource: String?
+    public let apiProvider: String?
+  }
+
+  public let commands: [Command]
+  public let agents: [Agent]
+  public let models: [Model]
+  public let account: Account
+  public let outputStyle: String
+  public let availableOutputStyles: [String]
+  public let claudeCodeVersion: String?
+
+  private enum CodingKeys: String, CodingKey {
+    case commands, agents, models, account
+    case outputStyle = "output_style"
+    case availableOutputStyles = "available_output_styles"
+    case claudeCodeVersion = "claude_code_version"
+  }
+}
+
+public struct ContextUsage: Sendable, Decodable {
+  public struct Category: Sendable, Decodable, Hashable {
+    public let id: String?
+    public let name: String
+    public let tokens: Int
+    public let kind: String
+    public let isDeferred: Bool?
+  }
+
+  public let categories: [Category]
+  public let totalTokens: Int
+  public let maxTokens: Int
+  public let percentage: Double
+  public let model: String
+}
+
+public struct McpServerStatus: Sendable, Decodable, Hashable {
+  public struct Tool: Sendable, Decodable, Hashable {
+    public let name: String
+    public let description: String?
+  }
+
+  public let name: String
+  /// connected, failed, needs-auth, pending or disabled.
+  public let status: String
+  public let error: String?
+  public let scope: String?
+  public let source: String?
+  public let tools: [Tool]?
+}
+
+public struct InterruptReceipt: Sendable, Hashable, Decodable {
+  /// Uuids of queued user messages that will still run.
+  public let stillQueued: [String]
+  /// Uuids cancelled because the interrupt set `cancelQueued`.
+  public let cancelled: [String]
+
+  private enum CodingKeys: String, CodingKey {
+    case stillQueued = "still_queued"
+    case cancelled
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    stillQueued = try container.decodeIfPresent([String].self, forKey: .stillQueued) ?? []
+    cancelled = try container.decodeIfPresent([String].self, forKey: .cancelled) ?? []
+  }
+}
+
+extension JSONValue {
+  init(encodable: some Encodable) throws {
+    self = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(encodable))
+  }
+}

@@ -1,0 +1,90 @@
+#!/usr/bin/env -S python3 -I
+# Stands in for `claude -p --input-format stream-json`. Prompts pick a scenario.
+import json, sys, threading
+
+lock = threading.Lock()
+session = "11111111-2222-3333-4444-555555555555"
+pending_permission = {}
+
+def emit(frame):
+  with lock:
+    sys.stdout.write(json.dumps(frame) + "\n")
+    sys.stdout.flush()
+
+def success(request_id, payload):
+  emit({"type": "control_response", "response": {"subtype": "success", "request_id": request_id, "response": payload}})
+
+def error(request_id, message):
+  emit({"type": "control_response", "response": {"subtype": "error", "request_id": request_id, "error": message, "error_code": "unsupported_request"}})
+
+def result(text):
+  emit({"type": "result", "subtype": "success", "is_error": False, "duration_ms": 5, "duration_api_ms": 4, "num_turns": 1, "result": text, "stop_reason": "end_turn", "session_id": session, "total_cost_usd": 0.01, "usage": {"input_tokens": 3, "output_tokens": 2}})
+
+def system_init():
+  emit({"type": "system", "subtype": "init", "cwd": "/tmp", "session_id": session, "model": "claude-test", "permissionMode": "default", "tools": ["Bash"], "mcp_servers": [], "slash_commands": ["compact"], "output_style": "default", "apiKeySource": "none", "claude_code_version": "9.9.9", "skills": [], "plugins": []})
+
+def assistant(blocks):
+  emit({"type": "assistant", "message": {"id": "msg_1", "model": "claude-test", "role": "assistant", "content": blocks, "stop_reason": None, "usage": {"input_tokens": 1, "output_tokens": 1}}, "parent_tool_use_id": None, "session_id": session, "uuid": "a-1"})
+
+def control(request_id, request):
+  subtype = request.get("subtype")
+
+  if subtype == "initialize":
+    success(request_id, {"commands": [{"name": "compact", "description": "Compact", "argumentHint": ""}], "agents": [], "models": [{"value": "default", "displayName": "Default", "description": "Default model"}], "account": {"email": "test@example.com", "subscriptionType": "max"}, "output_style": "default", "available_output_styles": ["default"], "claude_code_version": "9.9.9"})
+  elif subtype == "get_context_usage":
+    # Answered late so a request sent after it is answered first.
+    threading.Timer(0.3, success, [request_id, {"categories": [{"id": "messages", "name": "Messages", "tokens": 120, "color": "x", "kind": "used"}], "totalTokens": 120, "maxTokens": 200000, "rawMaxTokens": 200000, "percentage": 0.06, "model": "claude-test", "gridRows": []}]).start()
+  elif subtype == "mcp_status":
+    success(request_id, {"mcpServers": [{"name": "files", "status": "connected"}]})
+  elif subtype == "interrupt":
+    success(request_id, {"still_queued": ["q-1"]})
+  elif subtype in ("set_model", "set_permission_mode", "set_max_thinking_tokens"):
+    success(request_id, {"echo": request})
+  elif subtype == "slow":
+    pass
+  else:
+    error(request_id, "Unsupported control request subtype: " + str(subtype))
+
+def prompt(text):
+  system_init()
+
+  if text == "permission":
+    pending_permission["perm-1"] = True
+    emit({"type": "control_request", "request_id": "perm-1", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "touch x"}, "tool_use_id": "toolu_1", "permission_suggestions": [{"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "touch x"}], "behavior": "allow", "destination": "localSettings"}, {"type": "setMode", "mode": "acceptEdits", "destination": "session"}]}})
+  elif text == "withdraw":
+    emit({"type": "control_request", "request_id": "perm-2", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "sleep"}, "tool_use_id": "toolu_2"}})
+    threading.Timer(0.2, lambda: (emit({"type": "control_cancel_request", "request_id": "perm-2"}), result("withdrawn"))).start()
+  elif text == "elicit":
+    emit({"type": "control_request", "request_id": "ask-1", "request": {"subtype": "elicitation", "message": "Pick"}})
+  elif text == "crash":
+    sys.stderr.write("fatal: boom\n")
+    sys.stderr.flush()
+    sys.exit(3)
+  elif text == "odd":
+    emit({"type": "brand_new_type", "value": 1})
+    emit({"type": "assistant", "message": "not an object"})
+    sys.stdout.write("not json\n")
+    sys.stdout.flush()
+    result("odd")
+  else:
+    emit({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "echo: "}}, "parent_tool_use_id": None, "session_id": session})
+    assistant([{"type": "text", "text": "echo: " + text}])
+    result("echo: " + text)
+
+for line in sys.stdin:
+  frame = json.loads(line)
+  kind = frame.get("type")
+
+  if kind == "control_request":
+    control(frame["request_id"], frame["request"])
+  elif kind == "control_response":
+    response = frame["response"]
+    if response.get("request_id") in pending_permission:
+      emit({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": json.dumps(response), "is_error": False}]}, "parent_tool_use_id": None, "session_id": session})
+      result("permission answered")
+    else:
+      emit({"type": "system", "subtype": "host_reply", "reply": response})
+  elif kind == "user":
+    content = frame["message"]["content"]
+    text = content if isinstance(content, str) else "".join(block.get("text", "") for block in content)
+    prompt(text)

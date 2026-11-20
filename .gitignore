@@ -1,0 +1,4 @@
+.build/
+.swiftpm/
+/notes/
+.DS_Store
