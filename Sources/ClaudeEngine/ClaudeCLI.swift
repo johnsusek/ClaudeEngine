@@ -79,6 +79,42 @@ public struct ClaudeCLI: Sendable {
     _ = try await run(["plugin", "marketplace", "update"] + (name.map { [$0] } ?? []))
   }
 
+  // MARK: - Background sessions
+
+  /// Sessions `claude agents` lists. `includeCompleted` adds finished background sessions.
+  public func backgroundSessions(includeCompleted: Bool = false, under directory: URL? = nil) async throws -> [BackgroundSession] {
+    var arguments = ["agents", "--json"]
+    if includeCompleted { arguments.append("--all") }
+    if let directory { arguments += ["--cwd", directory.path] }
+    return try await runJSON(arguments).decode([BackgroundSession].self)
+  }
+
+  /// Starts `claude --bg` in `workingDirectory`, which must be a trusted folder, and returns the short id.
+  public func startBackgroundSession(_ prompt: String, arguments: [String] = []) async throws -> String {
+    let output = try await run(["--bg"] + arguments + [prompt])
+    guard let range = output.range(of: #"backgrounded · ([0-9a-f]+)"#, options: .regularExpression) else { throw EngineError.invalidResponse("claude --bg: \(output)") }
+    return String(output[range].split(separator: " ").last ?? "")
+  }
+
+  /// Recent terminal output, with ANSI escapes, for a terminal view.
+  public func backgroundLogs(_ id: String) async throws -> String {
+    try await run(["logs", id])
+  }
+
+  /// Stops the session and keeps its conversation.
+  public func stopBackgroundSession(_ id: String) async throws {
+    _ = try await run(["stop", id])
+  }
+
+  public func respawnBackgroundSession(_ id: String) async throws {
+    _ = try await run(["respawn", id])
+  }
+
+  /// Removes a stopped session when that is safe.
+  public func removeBackgroundSession(_ id: String) async throws {
+    _ = try await run(["rm", id])
+  }
+
   // MARK: - MCP servers
 
   /// Saves a server config, such as `["type": "http", "url": "https://..."]`.
@@ -132,6 +168,24 @@ public struct PluginCatalog: Sendable, Decodable {
     installed = try container.decodeIfPresent([Installed].self, forKey: .installed) ?? []
     available = try container.decodeIfPresent([Available].self, forKey: .available) ?? []
   }
+}
+
+public struct BackgroundSession: Sendable, Decodable, Hashable {
+  /// Short id for attach, logs and stop. Interactive sessions have none.
+  public let id: String?
+  /// Full session id, usable as `SessionOptions.resume`.
+  public let sessionId: String
+  public let cwd: String
+  /// background or interactive.
+  public let kind: String
+  public let name: String?
+  public let pid: Int?
+  /// Such as busy or idle.
+  public let status: String?
+  /// Such as running, done or failed.
+  public let state: String?
+  /// Milliseconds since 1970.
+  public let startedAt: Double
 }
 
 public struct Marketplace: Sendable, Decodable, Hashable {

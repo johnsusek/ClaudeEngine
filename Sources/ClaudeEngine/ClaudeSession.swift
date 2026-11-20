@@ -204,6 +204,32 @@ public actor ClaudeSession {
     return reload
   }
 
+  /// Live permission rules from every source, as `/permissions` lists them.
+  public func permissionRules() async throws -> PermissionRules {
+    let payload = try await request("list_permission_rules")
+    return try decode(PermissionRules.self, from: payload["state"] ?? [:], subtype: "list_permission_rules")
+  }
+
+  /// Configured hooks and the catalog of hook events.
+  public func hooks() async throws -> HooksListing {
+    try decode(HooksListing.self, from: try await request("get_hooks_listing"), subtype: "get_hooks_listing")
+  }
+
+  /// Merges `settings` into a settings file, as the CLI's own settings writes do.
+  public func updateSettings(_ settings: [String: JSONValue], in file: SettingsFile) async throws {
+    try await request("update_settings", ["source": .string(file.rawValue), "settings": .object(settings)])
+  }
+
+  /// Stops a background task: a backgrounded agent, Bash command, monitor or workflow.
+  public func stopTask(_ taskId: String) async throws {
+    try await request("stop_task", ["task_id": .string(taskId)])
+  }
+
+  /// The tail of a background task's output.
+  public func taskOutput(_ taskId: String) async throws -> TaskOutput {
+    try decode(TaskOutput.self, from: try await request("get_task_output", ["task_id": .string(taskId)]), subtype: "get_task_output")
+  }
+
   /// Session totals and plan limits.
   public func usage() async throws -> PlanUsage {
     let payload = try await request("get_usage", ["skip_behaviors": true])

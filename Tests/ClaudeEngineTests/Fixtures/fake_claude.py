@@ -51,6 +51,14 @@ def control(request_id, request):
     success(request_id, {"added": sorted(request["servers"].keys()), "removed": [], "errors": {}})
   elif subtype == "reload_plugins":
     success(request_id, {"commands": [{"name": "fresh", "description": "Fresh", "argumentHint": ""}], "agents": [], "plugins": [{"name": "demo", "path": "/tmp/demo", "version": "1.0.0"}], "mcpServers": [], "error_count": 0})
+  elif subtype == "list_permission_rules":
+    success(request_id, {"state": {"rules": [{"behavior": "allow", "source": "localSettings", "rule": "Bash(ls:*)", "editability": "persistent"}], "workspaceDirectories": [{"path": "/tmp", "source": "cliArg"}], "originalCwd": "/tmp", "managedOnly": False}})
+  elif subtype == "get_hooks_listing":
+    success(request_id, {"events": [], "hooks": [{"event": "PreToolUse", "matcher": "Bash", "source": "userSettings", "sourceLabel": "User", "type": "command", "displayText": "lint.sh"}], "eventCatalog": [{"name": "PreToolUse", "summary": "Before tool execution", "supportsMatcher": True}]})
+  elif subtype == "get_task_output":
+    success(request_id, {"output": "line 1\n", "total_bytes": 7, "truncated": False})
+  elif subtype in ("stop_task", "update_settings"):
+    success(request_id, {"echo": request})
   elif subtype == "get_settings":
     success(request_id, {"effective": {"fastMode": True}, "sources": [], "applied": {"effort": "low"}})
   elif subtype in ("set_model", "set_permission_mode", "set_max_thinking_tokens", "apply_flag_settings", "mcp_toggle", "mcp_reconnect"):

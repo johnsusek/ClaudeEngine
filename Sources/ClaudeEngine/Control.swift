@@ -152,6 +152,21 @@ public struct PermissionRequest: Sendable {
     return FileChange(path: path, original: original, proposed: original.replacingCharacters(in: range, with: newString))
   }
 
+  /// The script and its declared name when the tool is Workflow.
+  public var workflow: WorkflowProposal? {
+    guard toolName == "Workflow" else { return nil }
+    let script = input["script"]?.string ?? ""
+
+    func metaField(_ field: String) -> String? {
+      guard let range = script.range(of: #"\b"# + field + #"\s*:\s*['"`][^'"`]*"#, options: .regularExpression) else { return nil }
+      let match = script[range]
+      guard let quote = match.firstIndex(where: { "'\"`".contains($0) }) else { return nil }
+      return String(match[match.index(after: quote)...])
+    }
+
+    return WorkflowProposal(script: script, name: input["name"]?.string ?? metaField("name"), description: input["description"]?.string ?? metaField("description"))
+  }
+
   /// The proposed plan when the tool is ExitPlanMode.
   public var plan: PlanProposal? {
     guard toolName == "ExitPlanMode" else { return nil }
@@ -205,6 +220,12 @@ public struct FileChange: Sendable, Hashable {
   public let path: String
   public let original: String?
   public let proposed: String
+}
+
+public struct WorkflowProposal: Sendable, Hashable {
+  public let script: String
+  public let name: String?
+  public let description: String?
 }
 
 public struct PlanProposal: Sendable, Hashable {
@@ -408,6 +429,67 @@ public struct PluginReload: Sendable, Decodable {
   private enum CodingKeys: String, CodingKey {
     case commands, agents, plugins, mcpServers
     case errorCount = "error_count"
+  }
+}
+
+public enum SettingsFile: String, Sendable {
+  case localSettings, userSettings
+}
+
+public struct PermissionRules: Sendable, Decodable, Hashable {
+  public struct Rule: Sendable, Decodable, Hashable {
+    /// allow, deny or ask.
+    public let behavior: String
+    /// userSettings, projectSettings, localSettings, session, cliArg, policySettings and others.
+    public let source: String
+    /// Such as `Bash(npm test:*)`.
+    public let rule: String
+    /// persistent, session or readonly.
+    public let editability: String
+    public let notInEffect: Bool?
+  }
+
+  public struct Directory: Sendable, Decodable, Hashable {
+    public let path: String
+    public let source: String
+  }
+
+  public let rules: [Rule]
+  public let workspaceDirectories: [Directory]
+  public let originalCwd: String
+  public let managedOnly: Bool
+}
+
+public struct HooksListing: Sendable, Decodable, Hashable {
+  public struct Event: Sendable, Decodable, Hashable {
+    public let name: String
+    public let summary: String
+    public let supportsMatcher: Bool
+  }
+
+  public struct Hook: Sendable, Decodable, Hashable {
+    public let event: String
+    public let matcher: String
+    public let source: String
+    public let sourceLabel: String
+    public let pluginName: String?
+    /// command, http, prompt, agent or mcp.
+    public let type: String
+    public let displayText: String
+  }
+
+  public let eventCatalog: [Event]
+  public let hooks: [Hook]
+}
+
+public struct TaskOutput: Sendable, Decodable, Hashable {
+  public let output: String
+  public let totalBytes: Int
+  public let truncated: Bool
+
+  private enum CodingKeys: String, CodingKey {
+    case output, truncated
+    case totalBytes = "total_bytes"
   }
 }
 
