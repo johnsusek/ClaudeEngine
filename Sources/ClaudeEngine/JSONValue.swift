@@ -16,7 +16,8 @@ public enum JSONValue: Sendable, Hashable {
 
   public var string: String? { if case .string(let value) = self { value } else { nil } }
   public var number: Double? { if case .number(let value) = self { value } else { nil } }
-  public var int: Int? { number.map { Int($0) } }
+  /// Nil for fractions and for numbers outside `Int`'s range.
+  public var int: Int? { number.flatMap { Int(exactly: $0) } }
   public var bool: Bool? { if case .bool(let value) = self { value } else { nil } }
   public var array: [JSONValue]? { if case .array(let value) = self { value } else { nil } }
   public var object: [String: JSONValue]? { if case .object(let value) = self { value } else { nil } }

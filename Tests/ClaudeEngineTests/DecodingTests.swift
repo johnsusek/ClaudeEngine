@@ -81,6 +81,8 @@ struct DecodingTests {
     #expect(value["n"] == .null)
     #expect(value["b"]?.bool == true)
     #expect(value["i"]?.int == 3)
+    #expect(value["a"]?.array?.first?.int == nil)
+    #expect(JSONValue.number(1e300).int == nil)
     #expect(value["s"]?.string == "x")
     #expect(value["a"]?.array == [1.5])
     #expect(value["o"]?["k"]?.string == "v")
