@@ -67,7 +67,7 @@ extension ClaudeCLITests {
     #expect(sessions[0].state == "done")
     #expect(sessions[1].status == "busy")
     #expect(try await cli.startBackgroundSession("reply ok") == "a333eb89")
-    await #expect(throws: EngineError.commandFailed(command: "fake_cli.py --bg untrusted", stderr: "Workspace not trusted. Run `claude` once and accept the trust prompt, then retry.\n")) {
+    await #expect(throws: EngineError.commandFailed(command: "fake_cli.py --bg -- untrusted", stderr: "Workspace not trusted. Run `claude` once and accept the trust prompt, then retry.\n")) {
       _ = try await cli.startBackgroundSession("untrusted")
     }
   }

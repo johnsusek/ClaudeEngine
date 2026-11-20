@@ -91,7 +91,7 @@ public struct ClaudeCLI: Sendable {
 
   /// Starts `claude --bg` in `workingDirectory`, which must be a trusted folder, and returns the short id.
   public func startBackgroundSession(_ prompt: String, arguments: [String] = []) async throws -> String {
-    let output = try await run(["--bg"] + arguments + [prompt])
+    let output = try await run(["--bg"] + arguments + ["--", prompt])
     guard let range = output.range(of: #"backgrounded · ([0-9a-f]+)"#, options: .regularExpression) else { throw EngineError.invalidResponse("claude --bg: \(output)") }
     return String(output[range].split(separator: " ").last ?? "")
   }
