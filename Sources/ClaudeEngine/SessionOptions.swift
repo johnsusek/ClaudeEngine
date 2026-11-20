@@ -26,6 +26,8 @@ public struct SessionOptions: Sendable {
   /// A settings file path or JSON string.
   public var settings: String?
   public var includePartialMessages = true
+  /// Turns on TaskCreate, TaskGet, TaskList and TaskUpdate, which `-p` leaves off.
+  public var enableTaskTools = false
   /// Added to the inherited environment.
   public var environment: [String: String] = [:]
   /// Appended last, for flags this struct does not cover.
@@ -33,6 +35,13 @@ public struct SessionOptions: Sendable {
 
   public init(workingDirectory: URL) {
     self.workingDirectory = workingDirectory
+  }
+
+  func environment(searchPath: String) -> [String: String] {
+    var result = environment
+    result["PATH"] = result["PATH"] ?? searchPath
+    if enableTaskTools { result["CLAUDE_CODE_ENABLE_TODO_TOOLS"] = "1" }
+    return result
   }
 
   func arguments(permissionPrompts: Bool) -> [String] {

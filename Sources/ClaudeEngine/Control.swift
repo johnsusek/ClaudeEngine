@@ -134,7 +134,15 @@ public struct PermissionRequest: Sendable {
   public let decisionReason: String?
   public let blockedPath: String?
   public let suggestions: [PermissionUpdate]
+  /// Set when the tool asks a person rather than a policy, such as AskUserQuestion or ExitPlanMode.
+  public let requiresUserInteraction: Bool
   public let raw: JSONValue
+
+  /// The proposed plan when the tool is ExitPlanMode.
+  public var plan: PlanProposal? {
+    guard toolName == "ExitPlanMode" else { return nil }
+    return PlanProposal(text: input["plan"]?.string ?? "", filePath: input["planFilePath"]?.string)
+  }
 
   init(requestId: String, request: JSONValue) throws {
     guard let toolName = request["tool_name"]?.string else { throw EngineError.invalidResponse("can_use_tool without tool_name") }
@@ -147,6 +155,7 @@ public struct PermissionRequest: Sendable {
     description = request["description"]?.string
     decisionReason = request["decision_reason"]?.string
     blockedPath = request["blocked_path"]?.string
+    requiresUserInteraction = request["requires_user_interaction"]?.bool ?? false
     suggestions = try request["permission_suggestions"]?.decode([PermissionUpdate].self) ?? []
     raw = request
   }
@@ -174,6 +183,23 @@ public enum PermissionDecision: Sendable, Hashable {
 
     if let toolUseId = request.toolUseId { fields["toolUseID"] = .string(toolUseId) }
     return .object(fields)
+  }
+}
+
+public struct PlanProposal: Sendable, Hashable {
+  public let text: String
+  public let filePath: String?
+}
+
+extension PermissionDecision {
+  /// Approves an ExitPlanMode request and leaves plan mode for `mode`.
+  public static func approvePlan(continuingIn mode: PermissionMode = .default) -> PermissionDecision {
+    .allow(updatedPermissions: [.setMode(mode, destination: .session)])
+  }
+
+  /// Keeps Claude in plan mode with feedback to revise the plan.
+  public static func rejectPlan(feedback: String) -> PermissionDecision {
+    .deny(message: feedback)
   }
 }
 

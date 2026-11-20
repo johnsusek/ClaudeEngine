@@ -77,13 +77,10 @@ public actor ClaudeSession {
 
     guard let installation else { throw EngineError.notRunning }
 
-    var environment = options.environment
-    environment["PATH"] = environment["PATH"] ?? installation.searchPath
-
     transport = try await Transport.launch(
       executable: installation.executable,
       arguments: options.arguments(permissionPrompts: permissionHandler != nil),
-      environment: environment,
+      environment: options.environment(searchPath: installation.searchPath),
       workingDirectory: options.workingDirectory,
       onLine: { [weak self] line in await self?.receive(line) },
       onStderr: { [weak self] line in await self?.receiveStderr(line) },
