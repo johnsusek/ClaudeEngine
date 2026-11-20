@@ -57,12 +57,12 @@ public struct Transcript: Sendable {
 
         if isError {
           agents[index].status = .failed
-          agents[index].summary = Self.text(of: content)
+          agents[index].summary = content.text
         } else if result?["status"]?.string == "async_launched" {
           agents[index].isBackground = true
         } else {
           agents[index].status = .completed
-          agents[index].summary = Self.text(of: content)
+          agents[index].summary = content.text
         }
       }
     case .system("task_started"):
@@ -76,11 +76,5 @@ public struct Transcript: Sendable {
     default:
       break
     }
-  }
-
-  /// Joins the text of a tool_result `content`, which is a string or a list of blocks.
-  static func text(of content: JSONValue) -> String {
-    if let text = content.string { return text }
-    return (content.array ?? []).compactMap { $0["text"]?.string }.joined(separator: "\n")
   }
 }

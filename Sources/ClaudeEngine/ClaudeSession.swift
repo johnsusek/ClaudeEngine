@@ -27,6 +27,8 @@ public actor ClaudeSession {
   public nonisolated let events: AsyncStream<SessionEvent>
   public nonisolated let options: SessionOptions
   public private(set) var initializeInfo: InitializeInfo?
+  /// Slash commands and skills, kept current from `system/commands_changed`.
+  public private(set) var commands: [SlashCommand] = []
   /// Arrives with the first turn, not at launch.
   public private(set) var systemInit: SystemInit?
   public private(set) var exit: ProcessExit?
@@ -90,6 +92,7 @@ public actor ClaudeSession {
     do {
       let info = try decode(InitializeInfo.self, from: try await request("initialize"), subtype: "initialize")
       initializeInfo = info
+      commands = info.commands
       return info
     } catch {
       transport?.terminate()
@@ -135,6 +138,14 @@ public actor ClaudeSession {
   /// `summary` skips the per-category token-count API calls.
   public func contextUsage(summary: Bool = false) async throws -> ContextUsage {
     try decode(ContextUsage.self, from: try await request("get_context_usage", ["detail": summary ? "summary" : "full"]), subtype: "get_context_usage")
+  }
+
+  /// Session totals and plan limits.
+  public func usage() async throws -> PlanUsage {
+    let payload = try await request("get_usage", ["skip_behaviors": true])
+    var usage = try decode(PlanUsage.self, from: payload, subtype: "get_usage")
+    usage.raw = payload
+    return usage
   }
 
   public func mcpStatus() async throws -> [McpServerStatus] {
@@ -220,6 +231,11 @@ public actor ClaudeSession {
     do {
       let message = try Message.decode(frame, from: line)
       if case .systemInit(let info) = message.kind { systemInit = info }
+
+      if case .system("commands_changed") = message.kind, let changed = try? message.raw["commands"]?.decode([SlashCommand].self) {
+        commands = changed
+      }
+
       eventSink.yield(.message(message))
     } catch {
       let type = frame["type"]?.string ?? ""

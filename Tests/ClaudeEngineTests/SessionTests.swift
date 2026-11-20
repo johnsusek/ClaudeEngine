@@ -240,8 +240,8 @@ struct SessionTests {
   }
 
   func toolResultReply(_ event: SessionEvent) -> JSONValue? {
-    guard case .message(let message) = event, case .user(let user) = message.kind, case .toolResult(_, .string(let content), _) = user.content.first else { return nil }
-    return try? JSONDecoder().decode(JSONValue.self, from: Data(content.utf8))
+    guard case .message(let message) = event, case .user(let user) = message.kind, case .toolResult(_, let content, _) = user.content.first else { return nil }
+    return try? JSONDecoder().decode(JSONValue.self, from: Data(content.text.utf8))
   }
 }
 

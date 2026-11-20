@@ -36,6 +36,8 @@ def control(request_id, request):
     threading.Timer(0.3, success, [request_id, {"categories": [{"id": "messages", "name": "Messages", "tokens": 120, "color": "x", "kind": "used"}], "totalTokens": 120, "maxTokens": 200000, "rawMaxTokens": 200000, "percentage": 0.06, "model": "claude-test", "gridRows": []}]).start()
   elif subtype == "mcp_status":
     success(request_id, {"mcpServers": [{"name": "files", "status": "connected"}]})
+  elif subtype == "get_usage":
+    success(request_id, {"session": {"total_cost_usd": 0.5, "total_api_duration_ms": 10, "total_duration_ms": 20, "total_lines_added": 3, "total_lines_removed": 1, "model_usage": {}}, "subscription_type": "max", "rate_limits_available": True, "rate_limits": {"five_hour": {"utilization": 30}, "limits": [{"kind": "session", "group": "session", "percent": 30, "severity": "normal", "resets_at": "2026-11-20T22:09:59+00:00", "scope": None, "is_active": True}, {"kind": "weekly_scoped", "group": "weekly", "percent": 60, "severity": "warning", "resets_at": None, "scope": {"model": {"display_name": "Opus"}}}]}})
   elif subtype == "interrupt":
     success(request_id, {"still_queued": ["q-1"]})
   elif subtype in ("set_model", "set_permission_mode", "set_max_thinking_tokens"):
@@ -51,6 +53,9 @@ def prompt(text):
   if text == "permission":
     pending_permission["perm-1"] = True
     emit({"type": "control_request", "request_id": "perm-1", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "touch x"}, "tool_use_id": "toolu_1", "permission_suggestions": [{"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "touch x"}], "behavior": "allow", "destination": "localSettings"}, {"type": "setMode", "mode": "acceptEdits", "destination": "session"}]}})
+  elif text == "commands":
+    emit({"type": "system", "subtype": "commands_changed", "commands": [{"name": "compact", "description": "Compact", "argumentHint": ""}, {"name": "review", "description": "Review", "argumentHint": "<pr>", "aliases": ["r"]}], "session_id": session})
+    result("commands")
   elif text == "plan":
     pending_permission["plan-1"] = True
     emit({"type": "control_request", "request_id": "plan-1", "request": {"subtype": "can_use_tool", "tool_name": "ExitPlanMode", "input": {"plan": "Step one", "planFilePath": "/tmp/plan.md"}, "tool_use_id": "toolu_1", "requires_user_interaction": True}})
@@ -90,4 +95,7 @@ for line in sys.stdin:
   elif kind == "user":
     content = frame["message"]["content"]
     text = content if isinstance(content, str) else "".join(block.get("text", "") for block in content)
+    images = [block for block in content if isinstance(block, dict) and block.get("type") in ("image", "document")]
+    if images:
+      emit({"type": "system", "subtype": "attachments", "blocks": images})
     prompt(text)

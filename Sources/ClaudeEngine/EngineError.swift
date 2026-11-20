@@ -11,6 +11,8 @@ public enum EngineError: Error, Sendable, Equatable {
   case controlError(subtype: String, message: String, code: String?)
   case timeout(subtype: String)
   case invalidResponse(String)
+  /// Not a JPEG, PNG, GIF, WebP or PDF.
+  case unsupportedAttachment(String)
 }
 
 extension EngineError: LocalizedError {
@@ -23,6 +25,7 @@ extension EngineError: LocalizedError {
     case .controlError(let subtype, let message, _): "\(subtype) failed: \(message)"
     case .timeout(let subtype): "\(subtype) timed out."
     case .invalidResponse(let detail): "Invalid response from claude: \(detail)"
+    case .unsupportedAttachment(let path): "Only images and PDFs can be attached: \(path)"
     }
   }
 }

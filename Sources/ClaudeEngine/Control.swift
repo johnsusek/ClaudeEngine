@@ -206,13 +206,14 @@ extension PermissionDecision {
 public typealias PermissionHandler = @Sendable (PermissionRequest) async -> PermissionDecision
 
 /// The `initialize` reply: what this CLI offers before any turn runs.
+public struct SlashCommand: Sendable, Decodable, Hashable {
+  public let name: String
+  public let description: String
+  public let argumentHint: String
+  public let aliases: [String]?
+}
+
 public struct InitializeInfo: Sendable, Decodable {
-  public struct Command: Sendable, Decodable, Hashable {
-    public let name: String
-    public let description: String
-    public let argumentHint: String
-    public let aliases: [String]?
-  }
 
   public struct Agent: Sendable, Decodable, Hashable {
     public let name: String
@@ -239,7 +240,7 @@ public struct InitializeInfo: Sendable, Decodable {
     public let apiProvider: String?
   }
 
-  public let commands: [Command]
+  public let commands: [SlashCommand]
   public let agents: [Agent]
   public let models: [Model]
   public let account: Account
@@ -284,6 +285,82 @@ public struct McpServerStatus: Sendable, Decodable, Hashable {
   public let scope: String?
   public let source: String?
   public let tools: [Tool]?
+}
+
+/// The `get_usage` reply: session totals and plan limits. `raw` holds the rest of the reply.
+public struct PlanUsage: Sendable, Decodable {
+  public struct SessionTotals: Sendable, Decodable, Hashable {
+    /// A client-side estimate; subscription users are not billed this amount.
+    public let totalCostUsd: Double
+    public let totalApiDurationMs: Int
+    public let totalDurationMs: Int
+    public let totalLinesAdded: Int
+    public let totalLinesRemoved: Int
+
+    private enum CodingKeys: String, CodingKey {
+      case totalCostUsd = "total_cost_usd"
+      case totalApiDurationMs = "total_api_duration_ms"
+      case totalDurationMs = "total_duration_ms"
+      case totalLinesAdded = "total_lines_added"
+      case totalLinesRemoved = "total_lines_removed"
+    }
+  }
+
+  /// One plan limit, such as the five-hour session window or a weekly cap.
+  public struct Limit: Sendable, Decodable, Hashable {
+    public let kind: String
+    public let group: String
+    public let percent: Double
+    /// normal, warning or critical.
+    public let severity: String
+    /// ISO 8601.
+    public let resetsAt: String?
+    public let isActive: Bool
+    public let scopeName: String?
+
+    private enum CodingKeys: String, CodingKey {
+      case kind, group, percent, severity, scope
+      case resetsAt = "resets_at"
+      case isActive = "is_active"
+    }
+
+    public init(from decoder: any Decoder) throws {
+      let container = try decoder.container(keyedBy: CodingKeys.self)
+      kind = try container.decode(String.self, forKey: .kind)
+      group = try container.decode(String.self, forKey: .group)
+      percent = try container.decode(Double.self, forKey: .percent)
+      severity = try container.decode(String.self, forKey: .severity)
+      resetsAt = try container.decodeIfPresent(String.self, forKey: .resetsAt)
+      isActive = try container.decodeIfPresent(Bool.self, forKey: .isActive) ?? false
+      scopeName = try container.decodeIfPresent(JSONValue.self, forKey: .scope)?["model"]?["display_name"]?.string
+    }
+  }
+
+  public let session: SessionTotals
+  public let subscriptionType: String?
+  public let rateLimitsAvailable: Bool
+  public let limits: [Limit]
+  public internal(set) var raw: JSONValue = .null
+
+  private enum CodingKeys: String, CodingKey {
+    case session
+    case subscriptionType = "subscription_type"
+    case rateLimitsAvailable = "rate_limits_available"
+    case rateLimits = "rate_limits"
+  }
+
+  private enum RateLimitKeys: String, CodingKey {
+    case limits
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    session = try container.decode(SessionTotals.self, forKey: .session)
+    subscriptionType = try container.decodeIfPresent(String.self, forKey: .subscriptionType)
+    rateLimitsAvailable = try container.decodeIfPresent(Bool.self, forKey: .rateLimitsAvailable) ?? false
+    let rateLimits = try? container.nestedContainer(keyedBy: RateLimitKeys.self, forKey: .rateLimits)
+    limits = try rateLimits?.decodeIfPresent([Limit].self, forKey: .limits) ?? []
+  }
 }
 
 public struct InterruptReceipt: Sendable, Hashable, Decodable {
