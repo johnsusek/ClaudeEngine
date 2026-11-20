@@ -285,23 +285,14 @@ public actor ClaudeSession {
     guard let transport else { return }
     transport.finishInput()
 
-    let exitedInTime = await withTaskGroup(of: Bool.self) { group in
-      group.addTask {
-        await transport.waitForExit()
-        return true
-      }
-      group.addTask {
-        try? await Task.sleep(for: timeout)
-        return false
-      }
-      let first = await group.next() ?? false
-      group.cancelAll()
-      return first
+    let watchdog = Task {
+      try? await Task.sleep(for: timeout)
+      guard !Task.isCancelled else { return }
+      transport.terminate()
     }
 
-    if !exitedInTime { transport.terminate() }
-
     await transport.waitForExit()
+    watchdog.cancel()
   }
 
   // MARK: - Inbound

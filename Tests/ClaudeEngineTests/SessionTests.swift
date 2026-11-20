@@ -239,6 +239,24 @@ struct SessionTests {
     #expect(await session.exit?.code == 0)
   }
 
+  @Test func closeRejectsSendsAndTerminatesAfterTimeout() async throws {
+    let session = try makeSession()
+    try await session.start()
+    try await session.send("linger")
+    let clock = ContinuousClock()
+    let started = clock.now
+    let closing = Task { await session.close(timeout: .milliseconds(500)) }
+    try await Task.sleep(for: .milliseconds(100))
+
+    await expectThrows(EngineError.notRunning) { try await session.send("late") }
+    await expectThrows(EngineError.notRunning) { _ = try await session.mcpStatus() }
+    await closing.value
+    let processExit = try #require(await session.exit)
+
+    #expect(clock.now - started < .seconds(10))
+    #expect(processExit.code != 0)
+  }
+
   func toolResultReply(_ event: SessionEvent) -> JSONValue? {
     guard case .message(let message) = event, case .user(let user) = message.kind, case .toolResult(_, let content, _) = user.content.first else { return nil }
     return try? JSONDecoder().decode(JSONValue.self, from: Data(content.text.utf8))

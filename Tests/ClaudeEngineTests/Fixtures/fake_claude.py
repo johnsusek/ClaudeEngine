@@ -1,10 +1,11 @@
 #!/usr/bin/env -S python3 -I
 # Stands in for `claude -p --input-format stream-json`. Prompts pick a scenario.
-import json, sys, threading
+import json, sys, threading, time
 
 lock = threading.Lock()
 session = "11111111-2222-3333-4444-555555555555"
 pending_permission = {}
+lingering = []
 
 def emit(frame):
   with lock:
@@ -98,6 +99,9 @@ def prompt(text):
     sys.stderr.write("warming up\nfatal: boom")
     sys.stderr.flush()
     sys.exit(3)
+  elif text == "linger":
+    lingering.append(True)
+    result("linger")
   elif text == "odd":
     emit({"type": "brand_new_type", "value": 1})
     emit({"type": "assistant", "message": "not an object"})
@@ -129,3 +133,7 @@ for line in sys.stdin:
     if images:
       emit({"type": "system", "subtype": "attachments", "blocks": images})
     prompt(text)
+
+# Ignores stdin closing, so only a signal ends the process.
+if lingering:
+  time.sleep(30)
