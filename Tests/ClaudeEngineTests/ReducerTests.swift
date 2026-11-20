@@ -91,3 +91,42 @@ extension SessionTests {
     await session.close()
   }
 }
+
+struct TranscriptTests {
+  @Test func groupsBackgroundSubagent() throws {
+    var transcript = Transcript()
+    for message in try fixtureMessages("subagent") { transcript.apply(message) }
+    let agent = try #require(transcript.agents.first)
+
+    #expect(transcript.agents.count == 1)
+    #expect(agent.subagentType == "general-purpose")
+    #expect(agent.description == "Read a.txt contents")
+    #expect(agent.isBackground)
+    #expect(agent.agentId == "a988c1189f641e0f8")
+    #expect(agent.status == .completed)
+    #expect(agent.summary?.contains("alpha") == true)
+    #expect(agent.messages.count == 4)
+    #expect(agent.messages.allSatisfy { $0.raw["parent_tool_use_id"]?.string == agent.id })
+    #expect(transcript.messages.allSatisfy { $0.raw["parent_tool_use_id"]?.string == nil })
+    #expect(transcript.messages.filter { if case .result = $0.kind { true } else { false } }.count == 2)
+  }
+
+  @Test func synchronousAgentCompletesFromToolResult() throws {
+    var transcript = Transcript()
+    let frames: [JSONValue] = [
+      ["type": "assistant", "message": ["id": "m", "model": "x", "content": [["type": "tool_use", "id": "agent-1", "name": "Agent", "input": ["description": "Look", "prompt": "Find it", "subagent_type": "Explore"]]]], "parent_tool_use_id": nil],
+      ["type": "assistant", "message": ["id": "m2", "model": "x", "content": [["type": "text", "text": "searching"]]], "parent_tool_use_id": "agent-1"],
+      ["type": "user", "message": ["content": [["type": "tool_result", "tool_use_id": "agent-1", "content": [["type": "text", "text": "Found it"]]]]], "parent_tool_use_id": nil, "tool_use_result": ["status": "completed", "agentId": "abc"]]
+    ]
+
+    for frame in frames { transcript.apply(try Message.decode(frame, from: try frame.encoded())) }
+    let agent = try #require(transcript.agent("agent-1"))
+
+    #expect(agent.status == .completed)
+    #expect(agent.summary == "Found it")
+    #expect(agent.agentId == "abc")
+    #expect(!agent.isBackground)
+    #expect(agent.messages.count == 1)
+    #expect(transcript.messages.count == 2)
+  }
+}
