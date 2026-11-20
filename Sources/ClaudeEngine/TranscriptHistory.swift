@@ -16,8 +16,9 @@ extension Transcript {
   public init(contentsOf sessionFile: URL) throws {
     self.init()
 
-    for (index, line) in try Self.historyLines(sessionFile).enumerated() {
-      try applyHistoryLine(line.value, data: line.data, parentToolUseId: nil, at: sessionFile, line: index + 1)
+    for entry in try Self.historyMessages(sessionFile, parentToolUseId: nil) {
+      if entry.opensTurn { endTurn() }
+      apply(entry.message)
     }
 
     endTurn()
@@ -34,9 +35,7 @@ extension Transcript {
     for (file, meta) in agents.sorted(by: { ($0.1?.spawnDepth ?? 0) < ($1.1?.spawnDepth ?? 0) }) {
       guard let toolUseId = meta?.toolUseId else { continue }
 
-      for (index, line) in try Self.historyLines(file).enumerated() {
-        try applyHistoryLine(line.value, data: line.data, parentToolUseId: toolUseId, at: file, line: index + 1)
-      }
+      for entry in try Self.historyMessages(file, parentToolUseId: toolUseId) { apply(entry.message) }
 
       if meta?.finished == true, let index = tasks.firstIndex(where: { $0.id == toolUseId }), tasks[index].status.isActive {
         tasks[index].status = .completed
@@ -44,36 +43,64 @@ extension Transcript {
     }
   }
 
-  private static func historyLines(_ file: URL) throws -> [(value: JSONValue, data: Data)] {
-    // Splitting bytes, not a String, skips grapheme breaking, which took half the load time on large files.
-    try Data(contentsOf: file).split(separator: UInt8(ascii: "\n")).map { line in
-      let data = Data(line)
-      return (try JSONValue(parsing: data), data)
+  /// Parses and decodes a transcript's lines in parallel, which is pure per line, and returns the messages in file order.
+  private static func historyMessages(_ file: URL, parentToolUseId: String?) throws -> [(message: Message, opensTurn: Bool)] {
+    let data = try Data(contentsOf: file)
+    let lines = lineRanges(data)
+    var results = [Result<(message: Message, opensTurn: Bool)?, any Error>](repeating: .success(nil), count: lines.count)
+
+    results.withUnsafeMutableBufferPointer { buffer in
+      nonisolated(unsafe) let buffer = buffer
+      DispatchQueue.concurrentPerform(iterations: lines.count) { index in
+        buffer[index] = Result { try historyMessage(data[lines[index].range], parentToolUseId: parentToolUseId) }
+      }
+    }
+
+    return try zip(lines, results).compactMap { line, result in
+      do {
+        return try result.get()
+      } catch {
+        throw EngineError.historyLine(file: file.path, line: line.number, reason: String(describing: error))
+      }
     }
   }
 
-  /// Reshapes a transcript line into the stream-json frame the CLI would have sent, then applies it.
-  private mutating func applyHistoryLine(_ line: JSONValue, data: Data, parentToolUseId: String?, at file: URL, line number: Int) throws {
-    guard var fields = line.object, ["user", "assistant"].contains(line["type"]?.string), line["isMeta"]?.bool != true else { return }
-    // Older CLIs kept subagent lines in the main file with nothing linking them to their Agent call.
-    if parentToolUseId == nil, line["isSidechain"]?.bool == true { return }
+  /// Byte ranges and 1-based numbers of the non-empty lines. `memchr` finds newlines far faster than `Data.split`,
+  /// which walks bytes through the generic Collection API and took a third of the load time.
+  private static func lineRanges(_ data: Data) -> [(range: Range<Int>, number: Int)] {
+    data.withUnsafeBytes { buffer in
+      guard let base = buffer.baseAddress else { return [] }
+      var lines: [(range: Range<Int>, number: Int)] = []
+      var start = 0
+      var number = 1
 
+      while start < buffer.count {
+        let end = memchr(base + start, Int32(UInt8(ascii: "\n")), buffer.count - start).map { UnsafeRawPointer($0) - base } ?? buffer.count
+        if end > start { lines.append((start..<end, number)) }
+        start = end + 1
+        number += 1
+      }
+
+      return lines
+    }
+  }
+
+  /// Reshapes a transcript line into the stream-json frame the CLI would have sent. Nil for lines that are not messages.
+  /// `opensTurn` marks a main-thread prompt, where the previous turn ends.
+  private static func historyMessage(_ data: Data, parentToolUseId: String?) throws -> (message: Message, opensTurn: Bool)? {
+    let line = try JSONValue(parsing: data)
+    guard var fields = line.object, ["user", "assistant"].contains(line["type"]?.string), line["isMeta"]?.bool != true else { return nil }
+    // Older CLIs kept subagent lines in the main file with nothing linking them to their Agent call.
+    if parentToolUseId == nil, line["isSidechain"]?.bool == true { return nil }
+
+    let opensTurn = parentToolUseId == nil && line["turnPosition"] != nil
     fields["parent_tool_use_id"] = parentToolUseId.map(JSONValue.string) ?? .null
     fields["tool_use_result"] = line["toolUseResult"]
-
-    if parentToolUseId == nil, line["turnPosition"] != nil {
-      endTurn()
-      fields["isReplay"] = true
-    }
+    if opensTurn { fields["isReplay"] = true }
 
     let frame = JSONValue.object(fields)
-
-    do {
-      // Typed models decode from the saved bytes, which already match them on the main thread.
-      // A subagent's parent id exists only in the reshaped frame, so those lines decode from it.
-      apply(try Message.decode(frame, from: parentToolUseId == nil ? data : try frame.encoded()))
-    } catch {
-      throw EngineError.historyLine(file: file.path, line: number, reason: String(describing: error))
-    }
+    // Typed models decode from the saved bytes, which already match them on the main thread.
+    // A subagent's parent id exists only in the reshaped frame, so those lines decode from it.
+    return (try Message.decode(frame, from: parentToolUseId == nil ? data : try frame.encoded()), opensTurn)
   }
 }
