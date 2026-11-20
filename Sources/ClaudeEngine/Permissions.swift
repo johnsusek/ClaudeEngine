@@ -247,5 +247,3 @@ extension PermissionDecision {
 }
 
 public typealias PermissionHandler = @Sendable (PermissionRequest) async -> PermissionDecision
-
-/// The `initialize` reply: what this CLI offers before any turn runs.

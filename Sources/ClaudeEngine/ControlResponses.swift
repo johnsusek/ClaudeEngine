@@ -7,8 +7,8 @@ public struct SlashCommand: Sendable, Decodable, Hashable {
   public let aliases: [String]?
 }
 
+/// The `initialize` reply: what this CLI offers before any turn runs.
 public struct InitializeInfo: Sendable, Decodable {
-
   public struct Agent: Sendable, Decodable, Hashable {
     public let name: String
     public let description: String
