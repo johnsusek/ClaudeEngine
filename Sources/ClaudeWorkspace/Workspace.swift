@@ -1,0 +1,180 @@
+import ClaudeEngine
+import Foundation
+
+/// Every project and session the CLI has on disk, plus what only this app knows about them:
+/// subsession links, titles set here and the archived flag, kept in `records.json`.
+@MainActor @Observable
+public final class Workspace {
+  /// Most recently active first.
+  public private(set) var projects: [Project] = []
+  /// Transcripts that failed to read on the last `reload`.
+  public private(set) var unreadable: [URL] = []
+
+  @ObservationIgnored public let projectsDirectory: URL
+  @ObservationIgnored public let recordsURL: URL
+  /// The CLI live sessions run. Nil finds `claude` on the login shell's PATH.
+  @ObservationIgnored public let installation: ClaudeInstallation?
+  @ObservationIgnored private var sessionsById: [String: Session] = [:]
+  @ObservationIgnored private var records: [String: Record] = [:]
+
+  private struct Record: Codable {
+    var parentId: String?
+    var title: String?
+    var isArchived = false
+  }
+
+  /// `projectsDirectory` defaults to `$CLAUDE_CONFIG_DIR/projects`, or `~/.claude/projects`.
+  public init(recordsDirectory: URL, projectsDirectory: URL? = nil, installation: ClaudeInstallation? = nil) {
+    let configDirectory = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"].map { URL(filePath: $0) } ?? URL.homeDirectory.appending(path: ".claude")
+    self.projectsDirectory = projectsDirectory ?? configDirectory.appending(path: "projects")
+    self.recordsURL = recordsDirectory.appending(path: "records.json")
+    self.installation = installation
+  }
+
+  public func session(_ id: String) -> Session? { sessionsById[id] }
+
+  /// Rescans the transcripts and reloads `records.json`. Session objects keep their identity across reloads.
+  public func reload() async throws {
+    records = FileManager.default.fileExists(atPath: recordsURL.path) ? try JSONDecoder().decode([String: Record].self, from: Data(contentsOf: recordsURL)) : [:]
+    let (summaries, unreadable) = try await Self.scan(projectsDirectory)
+    self.unreadable = unreadable
+
+    var seen = Set<String>()
+
+    for summary in summaries {
+      seen.insert(summary.id)
+      let session = sessionsById[summary.id] ?? Session(id: summary.id, workingDirectory: summary.workingDirectory, updatedAt: summary.updatedAt)
+      session.workingDirectory = summary.workingDirectory
+      session.gitBranch = summary.gitBranch
+      session.createdAt = summary.createdAt
+      session.updatedAt = summary.updatedAt
+      session.customTitle = summary.customTitle
+      session.lastPrompt = summary.lastPrompt
+      sessionsById[summary.id] = session
+    }
+
+    // A session started here has no transcript until its first turn, so live ones stay.
+    sessionsById = sessionsById.filter { seen.contains($0.key) || $0.value.live != nil }
+    rebuild()
+  }
+
+  /// Starts a new session in `directory`, as a subsession of `parent` when given.
+  public func start(in directory: URL, parent: Session? = nil, configure: (inout SessionOptions) -> Void = { _ in }) async throws -> Session {
+    var options = SessionOptions(workingDirectory: directory)
+    options.installation = installation
+    configure(&options)
+    let id = UUID().uuidString.lowercased()
+    options.sessionId = id
+
+    let session = Session(id: id, workingDirectory: directory, updatedAt: .now)
+    session.createdAt = .now
+    session.live = LiveSession(options: options)
+    sessionsById[session.id] = session
+
+    if let parent {
+      records[session.id, default: Record()].parentId = parent.id
+      try save()
+    }
+
+    rebuild()
+    try await session.live?.start()
+    return session
+  }
+
+  /// Resumes a session's conversation in a new process, unless one is already running.
+  @discardableResult
+  public func open(_ session: Session, configure: (inout SessionOptions) -> Void = { _ in }) async throws -> LiveSession {
+    if let live = session.live, live.isRunning { return live }
+
+    var options = SessionOptions(workingDirectory: session.workingDirectory)
+    options.resume = session.id
+    options.installation = installation
+    configure(&options)
+
+    let live = LiveSession(options: options)
+    session.live = live
+    try await live.start()
+    return live
+  }
+
+  /// Sets the app's title for a session; nil falls back to the CLI's.
+  public func rename(_ session: Session, to title: String?) throws {
+    records[session.id, default: Record()].title = title
+    session.appTitle = title
+    try save()
+  }
+
+  public func setArchived(_ session: Session, _ isArchived: Bool) throws {
+    records[session.id, default: Record()].isArchived = isArchived
+    session.isArchived = isArchived
+    try save()
+  }
+
+  /// Files every session under its project, applies records and links subsessions to their parents.
+  private func rebuild() {
+    let existing = Dictionary(uniqueKeysWithValues: projects.map { ($0.path, $0) })
+    var grouped: [URL: [Session]] = [:]
+
+    for session in sessionsById.values {
+      let record = records[session.id]
+      session.appTitle = record?.title
+      session.isArchived = record?.isArchived ?? false
+      session.parent = record?.parentId.flatMap { sessionsById[$0] }
+      let worktree = Self.worktree(of: session.workingDirectory)
+      session.worktree = worktree?.name
+      grouped[worktree?.project ?? session.workingDirectory.standardizedFileURL, default: []].append(session)
+    }
+
+    for session in sessionsById.values {
+      session.children = sessionsById.values.filter { $0.parent === session }.sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    projects = grouped.map { path, sessions in
+      let project = existing[path] ?? Project(path: path)
+      project.sessions = sessions.sorted { $0.updatedAt > $1.updatedAt }
+      for session in sessions { session.project = project }
+      return project
+    }
+    .sorted { ($0.sessions.first?.updatedAt ?? .distantPast) > ($1.sessions.first?.updatedAt ?? .distantPast) }
+  }
+
+  private func save() throws {
+    try FileManager.default.createDirectory(at: recordsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+    try encoder.encode(records).write(to: recordsURL, options: .atomic)
+  }
+
+  /// Splits `<project>/.claude/worktrees/<name>[/...]` into the project and the worktree name.
+  private static func worktree(of directory: URL) -> (project: URL, name: String)? {
+    let components = directory.standardizedFileURL.pathComponents
+    guard let index = components.firstIndex(of: ".claude"), index + 2 < components.count, components[index + 1] == "worktrees" else { return nil }
+    return (URL(filePath: NSString.path(withComponents: Array(components[..<index])), directoryHint: .isDirectory), components[index + 2])
+  }
+
+  @concurrent
+  private static func scan(_ directory: URL) async throws -> ([TranscriptSummary], [URL]) {
+    let files = FileManager.default
+    let transcripts = try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).flatMap { folder in
+      ((try? files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []).filter { $0.pathExtension == "jsonl" }
+    }
+
+    return await withTaskGroup(of: (URL, Result<TranscriptSummary?, any Error>).self) { group in
+      var summaries: [TranscriptSummary] = []
+      var unreadable: [URL] = []
+
+      for file in transcripts {
+        group.addTask { (file, Result { try TranscriptSummary.read(file) }) }
+      }
+
+      for await (file, result) in group {
+        switch result {
+        case .success(let summary): if let summary { summaries.append(summary) }
+        case .failure: unreadable.append(file)
+        }
+      }
+
+      return (summaries, unreadable)
+    }
+  }
+}

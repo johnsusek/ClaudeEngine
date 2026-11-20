@@ -1,0 +1,149 @@
+import ClaudeEngine
+import Foundation
+import Testing
+@testable import ClaudeWorkspace
+
+@MainActor
+struct WorkspaceTests {
+  let root = FileManager.default.temporaryDirectory.appending(path: "claude-workspace-\(UUID().uuidString)")
+  var projectsDirectory: URL { root.appending(path: "projects") }
+  var recordsDirectory: URL { root.appending(path: "records") }
+
+  func makeWorkspace() throws -> Workspace {
+    let script = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../ClaudeEngineTests/Fixtures/fake_claude.py").standardizedFileURL
+    return Workspace(recordsDirectory: recordsDirectory, projectsDirectory: projectsDirectory, installation: ClaudeInstallation(executable: script, searchPath: "/usr/bin:/bin"))
+  }
+
+  /// Writes a transcript whose lines are the given frames, modified `age` seconds ago.
+  func writeTranscript(_ id: String, folder: String, lines: [JSONValue], age: TimeInterval) throws {
+    let directory = projectsDirectory.appending(path: folder)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let file = directory.appending(path: "\(id).jsonl")
+    let text = try lines.map { String(decoding: try JSONEncoder().encode($0), as: UTF8.self) }.joined(separator: "\n") + "\n"
+    try text.write(to: file, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.modificationDate: Date.now.addingTimeInterval(-age)], ofItemAtPath: file.path)
+  }
+
+  func message(cwd: String, branch: String = "main") -> JSONValue {
+    ["type": "user", "cwd": .string(cwd), "gitBranch": .string(branch), "timestamp": "2026-11-20T19:28:36.261Z", "message": ["role": "user", "content": "hi"]]
+  }
+
+  func until(_ condition: () -> Bool) async throws {
+    for _ in 0..<200 where !condition() { try await Task.sleep(for: .milliseconds(25)) }
+    #expect(condition())
+  }
+
+  @Test func scansProjectsTitlesAndWorktrees() async throws {
+    defer { try? FileManager.default.removeItem(at: root) }
+    try writeTranscript("a", folder: "-tmp-repo", lines: [["type": "queue-operation", "operation": "enqueue"], message(cwd: "/tmp/repo"), ["type": "last-prompt", "lastPrompt": "Fix it"], ["type": "custom-title", "customTitle": "Old"], ["type": "custom-title", "customTitle": "Bug fix"]], age: 60)
+    try writeTranscript("b", folder: "-tmp-repo--claude-worktrees-feat", lines: [message(cwd: "/tmp/repo/.claude/worktrees/feat", branch: "feat"), ["type": "last-prompt", "lastPrompt": "Add feature"]], age: 10)
+    try writeTranscript("c", folder: "-tmp-empty", lines: [["type": "queue-operation", "operation": "enqueue"]], age: 5)
+    try writeTranscript("d", folder: "-tmp-other", lines: [message(cwd: "/tmp/other")], age: 120)
+
+    let workspace = try makeWorkspace()
+    try await workspace.reload()
+    let repo = try #require(workspace.projects.first)
+    let a = try #require(workspace.session("a"))
+    let b = try #require(workspace.session("b"))
+
+    #expect(workspace.projects.map(\.name) == ["repo", "other"])
+    #expect(repo.sessions.map(\.id) == ["b", "a"])
+    #expect(a.title == "Bug fix")
+    #expect(a.gitBranch == "main")
+    #expect(abs((a.createdAt?.timeIntervalSince1970 ?? 0) - 1_795_202_916.261) < 0.001)
+    #expect(a.worktree == nil)
+    #expect(b.title == "Add feature")
+    #expect(b.worktree == "feat")
+    #expect(b.project === repo)
+    #expect(workspace.session("c") == nil)
+    #expect(workspace.unreadable.isEmpty)
+  }
+
+  @Test func recordsSurviveReload() async throws {
+    defer { try? FileManager.default.removeItem(at: root) }
+    try writeTranscript("a", folder: "-tmp-repo", lines: [message(cwd: "/tmp/repo"), ["type": "custom-title", "customTitle": "From CLI"]], age: 0)
+
+    let first = try makeWorkspace()
+    try await first.reload()
+    let session = try #require(first.session("a"))
+    try first.rename(session, to: "Mine")
+    try first.setArchived(session, true)
+
+    let second = try makeWorkspace()
+    try await second.reload()
+    let reloaded = try #require(second.session("a"))
+
+    #expect(reloaded.title == "Mine")
+    #expect(reloaded.isArchived)
+    try second.rename(reloaded, to: nil)
+    #expect(reloaded.title == "From CLI")
+  }
+
+  @Test func subsessionLinksToParentAndRuns() async throws {
+    defer { try? FileManager.default.removeItem(at: root) }
+    let repo = root.appending(path: "repo")
+    try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+    try writeTranscript("parent", folder: "-repo", lines: [message(cwd: repo.path)], age: 0)
+
+    let workspace = try makeWorkspace()
+    try await workspace.reload()
+    let parent = try #require(workspace.session("parent"))
+    let child = try await workspace.start(in: repo, parent: parent)
+    let live = try #require(child.live)
+
+    #expect(child.parent === parent)
+    #expect(parent.children.map(\.id) == [child.id])
+    #expect(parent.project?.sessions.count == 2)
+    #expect(parent.project?.rootSessions.map(\.id) == ["parent"])
+
+    try await live.send("hello")
+    try await until { live.transcript.turns.first?.status == .completed }
+    #expect(live.transcript.turns.first?.result?.result == "echo: hello")
+
+    // The child's transcript appears once the CLI writes it; the link comes back from records.
+    try writeTranscript(child.id, folder: "-repo", lines: [message(cwd: repo.path)], age: 0)
+    let fresh = try makeWorkspace()
+    try await fresh.reload()
+    #expect(fresh.session(child.id)?.parent?.id == "parent")
+
+    await live.close()
+    try await until { !live.isRunning }
+  }
+
+  @Test func permissionPromptWaitsForResponse() async throws {
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: projectsDirectory, withIntermediateDirectories: true)
+
+    let workspace = try makeWorkspace()
+    try await workspace.reload()
+    let session = try await workspace.start(in: FileManager.default.temporaryDirectory)
+    let live = try #require(session.live)
+
+    try await live.send("permission")
+    try await until { !live.pendingPermissions.isEmpty }
+    #expect(live.state == .requiresAction)
+    #expect(live.pendingPermissions.first?.toolName == "Bash")
+
+    live.respond(to: try #require(live.pendingPermissions.first), with: .allow())
+    try await until { live.transcript.turns.first?.status == .completed }
+    #expect(live.pendingPermissions.isEmpty)
+
+    await live.close()
+  }
+}
+
+/// Scans the real `~/.claude/projects` without changing it. Opt in with CLAUDE_ENGINE_LIVE=1.
+@MainActor @Suite(.enabled(if: ProcessInfo.processInfo.environment["CLAUDE_ENGINE_LIVE"] == "1"))
+struct LiveWorkspaceTests {
+  @Test func scansRealProjects() async throws {
+    let records = FileManager.default.temporaryDirectory.appending(path: "claude-workspace-live-\(UUID().uuidString)")
+    let workspace = Workspace(recordsDirectory: records)
+    let clock = ContinuousClock()
+    let elapsed = try await clock.measure { try await workspace.reload() }
+    let sessions = workspace.projects.flatMap(\.sessions)
+
+    print("Scanned \(sessions.count) sessions in \(workspace.projects.count) projects in \(elapsed)")
+    #expect(!workspace.projects.isEmpty)
+    #expect(workspace.unreadable.isEmpty)
+  }
+}
