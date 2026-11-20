@@ -11,8 +11,12 @@ public struct SessionOptions: Sendable {
   public var permissionMode: PermissionMode?
   /// Session id to resume.
   public var resume: String?
+  /// With `resume`, keep history up to and including this message uuid. Rewinds the conversation.
+  public var resumeSessionAt: String?
   /// With `resume`, continue under a new session id.
   public var forkSession = false
+  /// Runs the session in a new git worktree at `<repo>/.claude/worktrees/<name>`.
+  public var worktree: WorktreeRequest?
   /// Id for a new session.
   public var sessionId: String?
   public var systemPrompt: String?
@@ -28,10 +32,19 @@ public struct SessionOptions: Sendable {
   public var includePartialMessages = true
   /// Turns on TaskCreate, TaskGet, TaskList and TaskUpdate, which `-p` leaves off.
   public var enableTaskTools = false
+  /// Backs up files before Edit and Write change them so `rewindFiles` can restore them. Bash changes are not tracked.
+  public var enableFileCheckpointing = false
+  /// Echoes each sent user message back as a `user` message with `isReplay`, confirming when it was taken.
+  public var replayUserMessages = false
   /// Added to the inherited environment.
   public var environment: [String: String] = [:]
   /// Appended last, for flags this struct does not cover.
   public var extraArguments: [String] = []
+
+  public enum WorktreeRequest: Sendable, Hashable {
+    case automatic
+    case named(String)
+  }
 
   public init(workingDirectory: URL) {
     self.workingDirectory = workingDirectory
@@ -40,7 +53,9 @@ public struct SessionOptions: Sendable {
   func environment(searchPath: String) -> [String: String] {
     var result = environment
     result["PATH"] = result["PATH"] ?? searchPath
+    result["CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS"] = "1"
     if enableTaskTools { result["CLAUDE_CODE_ENABLE_TODO_TOOLS"] = "1" }
+    if enableFileCheckpointing { result["CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING"] = "true" }
     return result
   }
 
@@ -56,6 +71,7 @@ public struct SessionOptions: Sendable {
       ("--effort", effort),
       ("--permission-mode", permissionMode?.rawValue),
       ("--resume", resume),
+      ("--resume-session-at", resumeSessionAt),
       ("--session-id", sessionId),
       ("--system-prompt", systemPrompt),
       ("--append-system-prompt", appendSystemPrompt),
@@ -70,6 +86,14 @@ public struct SessionOptions: Sendable {
     }
 
     if forkSession { arguments.append("--fork-session") }
+
+    if replayUserMessages { arguments.append("--replay-user-messages") }
+
+    switch worktree {
+    case .automatic: arguments.append("--worktree")
+    case .named(let name): arguments += ["--worktree", name]
+    case nil: break
+    }
 
     for directory in additionalDirectories { arguments += ["--add-dir", directory.path] }
 

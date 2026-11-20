@@ -10,8 +10,15 @@ public enum SessionEvent: Sendable {
   case unhandledControlRequest(JSONValue)
   /// A frame that failed to parse or decode. Decodable-but-unmodeled frames still arrive as `.message`.
   case protocolError(String, frame: String)
+  /// The CLI went idle, started running, or is waiting on the host (a permission prompt).
+  case stateChanged(SessionState)
   /// Always the last event.
   case exited(ProcessExit)
+}
+
+public enum SessionState: String, Sendable {
+  case idle, running
+  case requiresAction = "requires_action"
 }
 
 public struct ProcessExit: Sendable, Hashable {
@@ -32,6 +39,9 @@ public actor ClaudeSession {
   /// Arrives with the first turn, not at launch.
   public private(set) var systemInit: SystemInit?
   public private(set) var exit: ProcessExit?
+  public private(set) var state = SessionState.idle
+  /// Permission prompts the handler has not answered yet, oldest first.
+  public var pendingPermissions: [PermissionRequest] { permissionOrder.compactMap { pendingPermissionRequests[$0] } }
 
   private struct PendingRequest {
     let subtype: String
@@ -45,6 +55,8 @@ public actor ClaudeSession {
   private var started = false
   private var pending: [String: PendingRequest] = [:]
   private var permissionTasks: [String: Task<Void, Never>] = [:]
+  private var pendingPermissionRequests: [String: PermissionRequest] = [:]
+  private var permissionOrder: [String] = []
   private var stderrTail: [String] = []
   private var requestCounter = 0
 
@@ -148,6 +160,13 @@ public actor ClaudeSession {
     return usage
   }
 
+  /// Restores files changed by Edit and Write since `userMessageId` (a uuid `send` returned).
+  /// Needs `enableFileCheckpointing`. `dryRun` reports the changes without making them.
+  @discardableResult
+  public func rewindFiles(to userMessageId: String, dryRun: Bool = false) async throws -> RewindResult {
+    try decode(RewindResult.self, from: try await request("rewind_files", ["user_message_id": .string(userMessageId), "dry_run": .bool(dryRun)]), subtype: "rewind_files")
+  }
+
   public func mcpStatus() async throws -> [McpServerStatus] {
     let payload = try await request("mcp_status")
     return try decode([McpServerStatus].self, from: payload["mcpServers"] ?? [], subtype: "mcp_status")
@@ -232,6 +251,11 @@ public actor ClaudeSession {
       let message = try Message.decode(frame, from: line)
       if case .systemInit(let info) = message.kind { systemInit = info }
 
+      if case .system("session_state_changed") = message.kind, let changed = message.raw["state"]?.string.flatMap(SessionState.init) {
+        state = changed
+        eventSink.yield(.stateChanged(changed))
+      }
+
       if case .system("commands_changed") = message.kind, let changed = try? message.raw["commands"]?.decode([SlashCommand].self) {
         commands = changed
       }
@@ -290,6 +314,8 @@ public actor ClaudeSession {
       return
     }
 
+    pendingPermissionRequests[requestId] = permission
+    permissionOrder.append(requestId)
     permissionTasks[requestId] = Task { [weak self] in
       let decision = await permissionHandler(permission)
       await self?.answer(permission, with: decision)
@@ -298,6 +324,7 @@ public actor ClaudeSession {
 
   private func answer(_ permission: PermissionRequest, with decision: PermissionDecision) {
     guard permissionTasks.removeValue(forKey: permission.requestId) != nil else { return }
+    forgetPermission(permission.requestId)
 
     do {
       reply(to: permission.requestId, payload: try decision.json(for: permission))
@@ -309,7 +336,13 @@ public actor ClaudeSession {
   private func cancelPermission(_ requestId: String?) {
     guard let requestId, let task = permissionTasks.removeValue(forKey: requestId) else { return }
     task.cancel()
+    forgetPermission(requestId)
     eventSink.yield(.permissionCancelled(requestId: requestId))
+  }
+
+  private func forgetPermission(_ requestId: String) {
+    pendingPermissionRequests[requestId] = nil
+    permissionOrder.removeAll { $0 == requestId }
   }
 
   private func reply(to requestId: String, payload: JSONValue) {
@@ -358,6 +391,8 @@ public actor ClaudeSession {
     for task in permissionTasks.values { task.cancel() }
 
     permissionTasks.removeAll()
+    pendingPermissionRequests.removeAll()
+    permissionOrder.removeAll()
     eventSink.yield(.exited(processExit))
     eventSink.finish()
   }

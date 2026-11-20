@@ -38,6 +38,11 @@ def control(request_id, request):
     success(request_id, {"mcpServers": [{"name": "files", "status": "connected"}]})
   elif subtype == "get_usage":
     success(request_id, {"session": {"total_cost_usd": 0.5, "total_api_duration_ms": 10, "total_duration_ms": 20, "total_lines_added": 3, "total_lines_removed": 1, "model_usage": {}}, "subscription_type": "max", "rate_limits_available": True, "rate_limits": {"five_hour": {"utilization": 30}, "limits": [{"kind": "session", "group": "session", "percent": 30, "severity": "normal", "resets_at": "2026-11-20T22:09:59+00:00", "scope": None, "is_active": True}, {"kind": "weekly_scoped", "group": "weekly", "percent": 60, "severity": "warning", "resets_at": None, "scope": {"model": {"display_name": "Opus"}}}]}})
+  elif subtype == "rewind_files":
+    if request.get("dry_run"):
+      success(request_id, {"canRewind": True, "filesChanged": ["/tmp/a.txt"], "insertions": 2, "deletions": 1})
+    else:
+      success(request_id, {"canRewind": True, "skippedLinks": 0, "echo": request["user_message_id"]})
   elif subtype == "interrupt":
     success(request_id, {"still_queued": ["q-1"]})
   elif subtype in ("set_model", "set_permission_mode", "set_max_thinking_tokens"):
@@ -52,6 +57,7 @@ def prompt(text):
 
   if text == "permission":
     pending_permission["perm-1"] = True
+    emit({"type": "system", "subtype": "session_state_changed", "state": "requires_action", "session_id": session})
     emit({"type": "control_request", "request_id": "perm-1", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "touch x"}, "tool_use_id": "toolu_1", "permission_suggestions": [{"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "touch x"}], "behavior": "allow", "destination": "localSettings"}, {"type": "setMode", "mode": "acceptEdits", "destination": "session"}]}})
   elif text == "commands":
     emit({"type": "system", "subtype": "commands_changed", "commands": [{"name": "compact", "description": "Compact", "argumentHint": ""}, {"name": "review", "description": "Review", "argumentHint": "<pr>", "aliases": ["r"]}], "session_id": session})

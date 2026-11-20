@@ -138,6 +138,20 @@ public struct PermissionRequest: Sendable {
   public let requiresUserInteraction: Bool
   public let raw: JSONValue
 
+  /// The file a Write or Edit request would change, read from disk now. Nil for other tools.
+  public func fileChange() throws -> FileChange? {
+    guard toolName == "Write" || toolName == "Edit", let path = input["file_path"]?.string else { return nil }
+    let original = FileManager.default.fileExists(atPath: path) ? try String(contentsOfFile: path, encoding: .utf8) : nil
+
+    if toolName == "Write" { return FileChange(path: path, original: original, proposed: input["content"]?.string ?? "") }
+
+    guard let original, let oldString = input["old_string"]?.string, let newString = input["new_string"]?.string, let range = original.range(of: oldString) else { return nil }
+
+    if input["replace_all"]?.bool == true { return FileChange(path: path, original: original, proposed: original.replacingOccurrences(of: oldString, with: newString)) }
+
+    return FileChange(path: path, original: original, proposed: original.replacingCharacters(in: range, with: newString))
+  }
+
   /// The proposed plan when the tool is ExitPlanMode.
   public var plan: PlanProposal? {
     guard toolName == "ExitPlanMode" else { return nil }
@@ -184,6 +198,13 @@ public enum PermissionDecision: Sendable, Hashable {
     if let toolUseId = request.toolUseId { fields["toolUseID"] = .string(toolUseId) }
     return .object(fields)
   }
+}
+
+/// Whole-file before and after text for rendering a diff. `original` is nil for a new file.
+public struct FileChange: Sendable, Hashable {
+  public let path: String
+  public let original: String?
+  public let proposed: String
 }
 
 public struct PlanProposal: Sendable, Hashable {
@@ -361,6 +382,15 @@ public struct PlanUsage: Sendable, Decodable {
     let rateLimits = try? container.nestedContainer(keyedBy: RateLimitKeys.self, forKey: .rateLimits)
     limits = try rateLimits?.decodeIfPresent([Limit].self, forKey: .limits) ?? []
   }
+}
+
+public struct RewindResult: Sendable, Hashable, Decodable {
+  public let canRewind: Bool
+  public let error: String?
+  /// Reported by dry runs.
+  public let filesChanged: [String]?
+  public let insertions: Int?
+  public let deletions: Int?
 }
 
 public struct InterruptReceipt: Sendable, Hashable, Decodable {

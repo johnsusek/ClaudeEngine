@@ -87,4 +87,36 @@ struct LiveTests {
     CGImageDestinationAddImage(destination, image, nil)
     #expect(CGImageDestinationFinalize(destination))
   }
+
+  @Test func rewindRestoresEdits() async throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: "claude-engine-live-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let notes = directory.appending(path: "notes.txt")
+    try "original\n".write(to: notes, atomically: true, encoding: .utf8)
+
+    var options = SessionOptions(workingDirectory: directory)
+    options.model = "haiku"
+    options.permissionMode = .acceptEdits
+    options.enableFileCheckpointing = true
+    let session = ClaudeSession(options: options)
+    var events = session.events.makeAsyncIterator()
+    try await session.start()
+    let prompt = try await session.send("Use the Edit tool to replace original with changed in notes.txt. Do not use Bash. Then reply done.")
+    var states: [SessionState] = []
+
+    while let event = await events.next() {
+      if case .stateChanged(let state) = event { states.append(state) }
+      guard case .message(let message) = event, case .result = message.kind else { continue }
+      break
+    }
+
+    #expect(try String(contentsOf: notes, encoding: .utf8) == "changed\n")
+    #expect(states.first == .running)
+    let preview = try await session.rewindFiles(to: prompt, dryRun: true)
+    #expect(preview.filesChanged?.count == 1)
+    try await session.rewindFiles(to: prompt)
+    #expect(try String(contentsOf: notes, encoding: .utf8) == "original\n")
+    await session.close()
+  }
 }

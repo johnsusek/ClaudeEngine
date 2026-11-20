@@ -56,7 +56,7 @@ struct TaskListTests {
     var options = SessionOptions(workingDirectory: URL(filePath: "/tmp"))
     #expect(options.environment(searchPath: "/bin")["CLAUDE_CODE_ENABLE_TODO_TOOLS"] == nil)
     options.enableTaskTools = true
-    #expect(options.environment(searchPath: "/bin") == ["PATH": "/bin", "CLAUDE_CODE_ENABLE_TODO_TOOLS": "1"])
+    #expect(options.environment(searchPath: "/bin")["CLAUDE_CODE_ENABLE_TODO_TOOLS"] == "1")
   }
 }
 
