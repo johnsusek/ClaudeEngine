@@ -13,11 +13,33 @@ public struct ClaudeInstallation: Sendable, Hashable {
     self.searchPath = searchPath
   }
 
-  /// Finds `claude` on the login shell's PATH.
-  public static func locate() async throws -> ClaudeInstallation {
-    let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
-    let result = try await run(.path(FilePath(shell)), arguments: ["-l", "-c", "printenv PATH"], output: .string(limit: 64 * 1024), error: .discarded)
-    let searchPath = result.standardOutput.trimmingCharacters(in: .whitespacesAndNewlines)
+  /// Finds `claude` on the PATH of an interactive login shell, the kind that reads `.zshrc` and `.bashrc`.
+  public static func locate(shell: String = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh") async throws -> ClaudeInstallation {
+    let marker = "__CLAUDE_ENGINE_PATH__"
+    // Keeps oh-my-zsh from prompting for an update or starting tmux.
+    let quietStartup = ["DISABLE_AUTO_UPDATE": "true", "ZSH_TMUX_AUTOSTARTED": "true", "ZSH_TMUX_AUTOSTART": "false"]
+
+    let output = try await withThrowingTaskGroup(of: String.self) { group in
+      group.addTask {
+        var platformOptions = PlatformOptions()
+        // With no controlling terminal, an interactive shell cannot stop itself on SIGTTOU.
+        platformOptions.createSession = true
+        // The markers skip whatever the shell's startup files print.
+        return try await run(.path(FilePath(shell)), arguments: ["-l", "-i", "-c", "echo \(marker); printenv PATH; echo \(marker)"], environment: .inherit.updating(environmentOverrides(quietStartup)), platformOptions: platformOptions, output: .string(limit: 1024 * 1024), error: .discarded).standardOutput
+      }
+
+      group.addTask {
+        try await Task.sleep(for: .seconds(20))
+        throw EngineError.commandFailed(command: shell, stderr: "Timed out reading PATH from the login shell.")
+      }
+
+      defer { group.cancelAll() }
+      return try await group.next() ?? ""
+    }
+
+    let sections = output.components(separatedBy: marker)
+    guard sections.count == 3 else { throw EngineError.commandFailed(command: shell, stderr: "The login shell did not print PATH.") }
+    let searchPath = sections[1].trimmingCharacters(in: .whitespacesAndNewlines)
 
     for directory in searchPath.split(separator: ":") {
       let candidate = URL(filePath: String(directory)).appending(path: "claude")

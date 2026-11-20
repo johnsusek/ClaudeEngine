@@ -76,6 +76,24 @@ struct DecodingTests {
     #expect(try PermissionRequest(requestId: "perm-2", request: ["tool_name": "Bash", "permission_suggestions": nil]).suggestions.isEmpty)
   }
 
+  @Test func locateReadsPathBetweenShellNoise() async throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let shell = directory.appending(path: "noisy-shell")
+    let script = "#!/bin/sh\necho 'Last login: today'\nfor last; do :; done\nPATH='\(directory.path):/usr/bin:/bin' /bin/sh -c \"$last\"\necho 'logout'\n"
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    for (file, contents) in [(shell, script), (directory.appending(path: "claude"), "#!/bin/sh\n")] {
+      try Data(contents.utf8).write(to: file)
+      try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+    }
+
+    let installation = try await ClaudeInstallation.locate(shell: shell.path)
+
+    #expect(installation.executable.path == directory.appending(path: "claude").path)
+    #expect(installation.searchPath == "\(directory.path):/usr/bin:/bin")
+  }
+
   @Test func lineSplitterKeepsUnicodeSeparators() {
     var splitter = LineSplitter()
     let first = splitter.feed(Array("{\"a\":\"x\u{2028}y\"}\n{\"b\"".utf8))
