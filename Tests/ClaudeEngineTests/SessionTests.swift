@@ -257,6 +257,21 @@ struct SessionTests {
     #expect(processExit.code != 0)
   }
 
+  @Test func droppedSessionEndsEvents() async throws {
+    var session: ClaudeSession? = try makeSession()
+    var events = try #require(session?.events).makeAsyncIterator()
+    try await session?.start()
+    session = nil
+
+    let processExit = await waitFor(&events) { event -> ProcessExit? in
+      guard case .exited(let processExit) = event else { return nil }
+      return processExit
+    }
+
+    #expect(processExit?.failure == "The session was deallocated.")
+    #expect(await events.next().map { _ in true } == nil)
+  }
+
   func toolResultReply(_ event: SessionEvent) -> JSONValue? {
     guard case .message(let message) = event, case .user(let user) = message.kind, case .toolResult(_, let content, _) = user.content.first else { return nil }
     return try? JSONDecoder().decode(JSONValue.self, from: Data(content.text.utf8))

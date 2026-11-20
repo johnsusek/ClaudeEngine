@@ -72,7 +72,12 @@ public actor ClaudeSession {
   }
 
   deinit {
-    transport?.terminate()
+    if let transport {
+      transport.terminate()
+      eventSink.yield(.exited(ProcessExit(code: nil, signal: nil, failure: "The session was deallocated.", stderr: stderrTail.joined(separator: "\n"))))
+    }
+
+    eventSink.finish()
   }
 
   /// Launches the CLI and runs the `initialize` handshake. A session runs one process;
