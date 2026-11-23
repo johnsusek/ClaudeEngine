@@ -37,7 +37,7 @@ public final class Workspace {
   /// Rescans the transcripts and reloads `records.json`. Session objects keep their identity across reloads.
   public func reload() async throws {
     records = FileManager.default.fileExists(atPath: recordsURL.path) ? try JSONDecoder().decode([String: Record].self, from: Data(contentsOf: recordsURL)) : [:]
-    let (summaries, unreadable) = try await Self.scan(projectsDirectory)
+    let (summaries, unreadable, onDisk) = try await Self.scan(projectsDirectory)
     self.unreadable = unreadable
 
     var seen = Set<String>()
@@ -57,6 +57,15 @@ public final class Workspace {
 
     // A session started here has no transcript until its first turn, so live ones stay until `close` drops them.
     sessionsById = sessionsById.filter { seen.contains($0.key) || $0.value.live != nil }
+
+    // A session that was given settings and then never ran, in an app that quit without closing it, left a record and no transcript.
+    let kept = records.filter { onDisk.contains($0.key) || sessionsById[$0.key]?.live != nil }
+
+    if kept.count < records.count {
+      records = kept
+      try save()
+    }
+
     rebuild()
   }
 
@@ -147,7 +156,8 @@ public final class Workspace {
 
   private func makeLive(_ options: SessionOptions, _ session: Session) -> LiveSession {
     LiveSession(options: options, session: session) { [weak self] session in
-      guard let self else { return }
+      // A pick still in flight when `close` forgot a blank session must not bring its record back.
+      guard let self, sessionsById[session.id] != nil else { return }
 
       records[session.id, default: Record()].settings = session.settings
       try save()
@@ -207,7 +217,8 @@ public final class Workspace {
   private static func readHistory(_ file: URL) async throws -> Transcript { try Transcript(contentsOf: file) }
 
   @concurrent
-  private static func scan(_ directory: URL) async throws -> ([TranscriptSummary], [URL]) {
+  /// The readable transcripts, the ones that failed to read, and the id of every transcript file, readable or not.
+  private static func scan(_ directory: URL) async throws -> ([TranscriptSummary], [URL], Set<String>) {
     let files = FileManager.default
     let transcripts = try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).flatMap { folder in
       ((try? files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []).filter { $0.pathExtension == "jsonl" }
@@ -228,7 +239,7 @@ public final class Workspace {
         }
       }
 
-      return (summaries, unreadable)
+      return (summaries, unreadable, Set(transcripts.map { $0.deletingPathExtension().lastPathComponent }))
     }
   }
 }

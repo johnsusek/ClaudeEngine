@@ -142,6 +142,11 @@ def prompt(text):
   elif text == "summary":
     emit({"type": "system", "subtype": "task_summary", "detail": "Reading the docs", "session_id": session})
     threading.Timer(0.3, result, ["summary"]).start()
+  elif text == "orphan":
+    assistant([{"type": "tool_use", "id": "agent-1", "name": "Agent", "input": {"description": "Look around", "prompt": "Look", "subagent_type": "Explore"}}])
+    emit({"type": "system", "subtype": "task_started", "task_id": "a1", "tool_use_id": "agent-1", "task_type": "local_agent", "description": "Look around", "session_id": session})
+    sys.stdout.flush()
+    sys.exit(3)
   elif text == "linger":
     lingering.append(True)
     result("linger")

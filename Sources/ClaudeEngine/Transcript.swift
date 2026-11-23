@@ -143,6 +143,7 @@ public struct Transcript: Sendable {
   /// Agents, background Bash commands, monitors and workflows.
   public internal(set) var tasks: [ClaudeTask] = []
   /// The files Edit and Write calls changed, subagents' calls included, in the order they were first changed.
+  /// A transcript loaded from disk reads every subagent after the main thread, so there a subagent's files come last.
   /// Failed calls do not count, and changes made through Bash are not tracked.
   public private(set) var changedFiles: [ChangedFile] = []
   private var toolCallIndex: [String: Int] = [:]
@@ -184,6 +185,14 @@ public struct Transcript: Sendable {
   /// Closes the open turn without a result, as a process that exits mid-turn leaves it. Its status becomes `ended`.
   public mutating func endTurn() {
     if turnIsOpen { turns[turns.count - 1].isEnded = true }
+  }
+
+  /// Marks every task still active as stopped. Nothing runs once the process has exited, and no frame will say so.
+  public mutating func stopActiveTasks() {
+    for index in tasks.indices where tasks[index].status.isActive {
+      tasks[index].status = .stopped
+      tasks[index].settleEnd(at: tasks[index].messages.last?.timestamp ?? latestDate)
+    }
   }
 
   /// Adds a finished Edit or Write call's lines to its file's entry in `changedFiles`.

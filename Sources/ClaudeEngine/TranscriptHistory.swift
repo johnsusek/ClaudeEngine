@@ -11,10 +11,12 @@ extension Transcript {
   /// transcripts in its `<session id>/subagents/` folder.
   ///
   /// The files hold no result frames, so every turn ends as `.ended`, and no `system/task_*`
-  /// frames, so only agents appear in `tasks`. Lines from rewound branches stay in, in file order,
+  /// frames, so only agents appear in `tasks`. An agent the files do not mark finished reads as stopped. Lines from rewound branches stay in, in file order,
   /// because the `parentUuid` chain also branches at parallel tool calls.
   public init(contentsOf sessionFile: URL) throws {
     self.init()
+    // Whatever the files leave active was cut off; no process is running it now.
+    defer { stopActiveTasks() }
 
     for entry in try Self.historyMessages(sessionFile, parentToolUseId: nil) {
       if entry.opensTurn { endTurn() }

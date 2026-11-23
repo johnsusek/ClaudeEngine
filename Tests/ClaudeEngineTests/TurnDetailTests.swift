@@ -157,6 +157,23 @@ struct TurnDetailTests {
     #expect(monitor.endedAt == nil)
   }
 
+  @Test func stoppingActiveTasksLeavesFinishedOnesAlone() throws {
+    var transcript = try transcript([
+      ["type": "assistant", "timestamp": "2026-11-20T10:00:00.000Z", "message": ["id": "m", "model": "x", "content": [["type": "tool_use", "id": "done", "name": "Agent", "input": ["description": "First"]], ["type": "tool_use", "id": "cut", "name": "Agent", "input": ["description": "Second"]]]], "parent_tool_use_id": nil],
+      ["type": "user", "timestamp": "2026-11-20T10:00:05.000Z", "message": ["content": [["type": "tool_result", "tool_use_id": "done", "content": "ok"]]], "parent_tool_use_id": nil, "tool_use_result": ["status": "completed"]],
+      ["type": "assistant", "timestamp": "2026-11-20T10:00:08.000Z", "message": ["id": "m2", "model": "x", "content": [["type": "text", "text": "working"]]], "parent_tool_use_id": "cut"],
+      ["type": "assistant", "timestamp": "2026-11-20T10:00:09.000Z", "message": ["id": "m3", "model": "x", "content": [["type": "text", "text": "meanwhile"]]], "parent_tool_use_id": nil]
+    ])
+
+    #expect(transcript.tasks.map(\.status) == [.completed, .running])
+    transcript.stopActiveTasks()
+
+    #expect(transcript.tasks.map(\.status) == [.completed, .stopped])
+    #expect(transcript.task("done")?.duration == .seconds(5))
+    // The agent's own last frame dates its end, not a later frame of the main thread.
+    #expect(transcript.task("cut")?.duration == .seconds(8))
+  }
+
   @Test func itemsListMainThreadBlocksInOrder() throws {
     let transcript = try transcript([
       ["type": "user", "isReplay": true, "uuid": "u1", "message": ["content": "Go"], "parent_tool_use_id": nil],

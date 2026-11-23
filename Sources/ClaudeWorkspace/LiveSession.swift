@@ -244,8 +244,9 @@ public final class LiveSession {
       self.exit = exit
       state = .idle
       activity = nil
-      // No result frame is coming for a turn the process left open.
+      // No result frame is coming for a turn the process left open, and no task frame for the agents it was running.
       session?.transcript.endTurn()
+      session?.transcript.stopActiveTasks()
       for requestId in Array(answers.keys) { withdraw(requestId) }
     }
   }

@@ -335,6 +335,64 @@ struct WorkspaceTests {
     #expect(!(try String(contentsOf: workspace.recordsURL, encoding: .utf8).contains(session.id)))
   }
 
+  @Test func recordOfASessionThatNeverRanIsPrunedOnReload() async throws {
+    defer { try? FileManager.default.removeItem(at: root) }
+    let repo = root.appending(path: "repo")
+    try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+    try writeTranscript("kept", folder: "-repo", lines: [message(cwd: repo.path)], age: 0)
+
+    // An app that quits closes the process without telling the workspace.
+    let first = try makeWorkspace()
+    try await first.reload()
+    try first.rename(try #require(first.session("kept")), to: "Mine")
+    let blank = try await first.start(in: repo, settings: SessionSettings(effort: "high"))
+    await blank.live?.engine.close()
+    #expect(try String(contentsOf: first.recordsURL, encoding: .utf8).contains(blank.id))
+
+    let second = try makeWorkspace()
+    try await second.reload()
+    let records = try String(contentsOf: second.recordsURL, encoding: .utf8)
+
+    #expect(!records.contains(blank.id))
+    #expect(second.session("kept")?.title == "Mine")
+
+    // A session that is live keeps its record through a reload, transcript or not.
+    let live = try await second.start(in: repo, settings: SessionSettings(effort: "low"))
+    try await second.reload()
+    #expect(live.settings.effort == "low")
+    #expect(try String(contentsOf: second.recordsURL, encoding: .utf8).contains(live.id))
+    try await second.close(live)
+  }
+
+  @Test func pickInFlightDoesNotBringBackAClosedBlankSession() async throws {
+    defer { try? FileManager.default.removeItem(at: root) }
+    let workspace = try makeWorkspace()
+    let session = try await workspace.start(in: FileManager.default.temporaryDirectory)
+    let live = try #require(session.live)
+
+    // The fake CLI answers the context read 0.3 seconds late, so the pick is still waiting on it when the session closes.
+    let pick = Task { try await live.setModel("small") }
+    try await Task.sleep(for: .milliseconds(100))
+    try await workspace.close(session)
+    _ = await pick.result
+
+    #expect(workspace.session(session.id) == nil)
+    #expect(!FileManager.default.fileExists(atPath: workspace.recordsURL.path))
+  }
+
+  @Test func agentsLeftRunningStopWhenTheProcessExits() async throws {
+    defer { try? FileManager.default.removeItem(at: root) }
+    let workspace = try makeWorkspace()
+    let session = try await workspace.start(in: FileManager.default.temporaryDirectory)
+    let live = try #require(session.live)
+
+    try await live.send("orphan")
+    try await until { !live.isRunning }
+
+    #expect(session.transcript.tasks.map(\.status) == [.stopped])
+    #expect(session.transcript.turns.map(\.status) == [.ended])
+  }
+
   @Test func contextUsageIsReadAtLaunchAndAfterEachTurn() async throws {
     defer { try? FileManager.default.removeItem(at: root) }
     let workspace = try makeWorkspace()
