@@ -15,10 +15,20 @@ public struct Message: Sendable {
 
   public let kind: Kind
   public let raw: JSONValue
+  /// When the CLI wrote the frame. Only `assistant` and `user` frames carry a date, live and in saved transcripts.
+  public let timestamp: Date?
 
   public var type: String { raw["type"]?.string ?? "" }
   public var sessionId: String? { raw["session_id"]?.string }
   public var uuid: String? { raw["uuid"]?.string }
+
+  init(kind: Kind, raw: JSONValue) {
+    self.kind = kind
+    self.raw = raw
+    timestamp = raw["timestamp"]?.string.flatMap { text in
+      (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(text)) ?? (try? Date.ISO8601FormatStyle().parse(text))
+    }
+  }
 
   /// Decodes a frame. Unknown types become `.unknown`; a known type that fails to decode throws.
   static func decode(_ raw: JSONValue, from data: Data) throws -> Message {

@@ -15,8 +15,13 @@ public struct ToolCall: Sendable, Identifiable {
   public internal(set) var isError = false
   /// The tool's structured output (`tool_use_result`), when it sends one.
   public internal(set) var output: JSONValue?
+  /// The date on the frame that made the call.
+  public internal(set) var startedAt: Date?
+  /// The date on the frame that carried the result.
+  public internal(set) var endedAt: Date?
 
   public var status: Status { result == nil ? .running : isError ? .failed : .completed }
+  public var duration: Duration? { Duration(from: startedAt, to: endedAt) }
 }
 
 /// The main-thread frames from a turn's start through its result.
@@ -38,9 +43,29 @@ public struct Turn: Sendable, Identifiable {
   /// Main-thread tool calls in order, as ids into `Transcript.toolCalls`.
   public internal(set) var toolCallIds: [String] = []
   public internal(set) var result: ResultMessage?
+  /// The date on the turn's first dated frame, which is the prompt when the session replays user messages.
+  public internal(set) var startedAt: Date?
+  var lastFrameAt: Date?
   var isEnded = false
 
   public var status: Status { result.map { $0.isError ? .failed : .completed } ?? (isEnded ? .ended : .running) }
+
+  /// How long the turn took: the result frame's `durationMs`, or the span of its dated frames
+  /// for a turn that ended without a result. Nil while the turn runs.
+  public var duration: Duration? {
+    if let result { return .milliseconds(result.durationMs) }
+
+    return isEnded ? Duration(from: startedAt, to: lastFrameAt) : nil
+  }
+}
+
+extension Duration {
+  /// The time between two dates, to the millisecond. Nil when either is missing.
+  init?(from start: Date?, to end: Date?) {
+    guard let start, let end else { return nil }
+
+    self = .milliseconds(Int64((end.timeIntervalSince(start) * 1000).rounded()))
+  }
 }
 
 /// Splits the message stream into the main thread and one thread per subagent,
@@ -109,14 +134,18 @@ public struct Transcript: Sendable {
 
       messages.append(message)
 
-      if turnIsOpen { turns[turns.count - 1].messageRange = turns[turns.count - 1].messageRange.lowerBound..<messages.count }
+      if turnIsOpen {
+        turns[turns.count - 1].messageRange = turns[turns.count - 1].messageRange.lowerBound..<messages.count
+        turns[turns.count - 1].startedAt = turns[turns.count - 1].startedAt ?? message.timestamp
+        turns[turns.count - 1].lastFrameAt = message.timestamp ?? turns[turns.count - 1].lastFrameAt
+      }
     }
 
     switch message.kind {
     case .assistant(let assistant):
       for case .toolUse(let id, let name, let input) in assistant.message.content {
         toolCallIndex[id] = toolCalls.count
-        toolCalls.append(ToolCall(id: id, name: name, input: input, parentToolUseId: parent))
+        toolCalls.append(ToolCall(id: id, name: name, input: input, parentToolUseId: parent, startedAt: message.timestamp))
 
         if parent == nil, turnIsOpen { turns[turns.count - 1].toolCallIds.append(id) }
 
@@ -134,6 +163,7 @@ public struct Transcript: Sendable {
           toolCalls[index].result = content
           toolCalls[index].isError = isError
           toolCalls[index].output = user.toolUseResult
+          toolCalls[index].endedAt = message.timestamp
         }
 
         guard let index = tasks.firstIndex(where: { $0.id == toolUseId }) else { continue }
