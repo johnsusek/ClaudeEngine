@@ -106,7 +106,7 @@ extension SessionTests {
     try await session.send("permission")
 
     let state = await waitFor(&events) { event -> SessionState? in
-      guard case .stateChanged(let state) = event else { return nil }
+      guard case .stateChanged(let state) = event, state != .running else { return nil }
       return state
     }
     try await Task.sleep(for: .milliseconds(100))

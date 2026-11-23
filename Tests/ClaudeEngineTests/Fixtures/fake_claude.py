@@ -30,7 +30,15 @@ def success(request_id, payload):
 def error(request_id, message):
   emit({"type": "control_response", "response": {"subtype": "error", "request_id": request_id, "error": message, "error_code": "unsupported_request"}})
 
+def state_changed(name):
+  emit({"type": "system", "subtype": "session_state_changed", "state": name, "session_id": session})
+
+# The CLI goes idle after every result, as it does with CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS set.
 def result(text):
+  finish(text)
+  state_changed("idle")
+
+def finish(text):
   emit({"type": "result", "subtype": "success", "is_error": False, "duration_ms": 5, "duration_api_ms": 4, "num_turns": 1, "result": text, "stop_reason": "end_turn", "session_id": session, "total_cost_usd": 0.01, "usage": {"input_tokens": 3, "output_tokens": 2}})
 
 def system_init():
@@ -100,11 +108,12 @@ def control(request_id, request):
 
 def prompt(text):
   turns.append(text)
+  state_changed("running")
   system_init()
 
   if text == "permission":
     pending_permission["perm-1"] = True
-    emit({"type": "system", "subtype": "session_state_changed", "state": "requires_action", "session_id": session})
+    state_changed("requires_action")
     emit({"type": "control_request", "request_id": "perm-1", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "touch x"}, "tool_use_id": "toolu_1", "permission_suggestions": [{"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "touch x"}], "behavior": "allow", "destination": "localSettings"}, {"type": "setMode", "mode": "acceptEdits", "destination": "session"}]}})
   elif text == "commands":
     emit({"type": "system", "subtype": "commands_changed", "commands": [{"name": "compact", "description": "Compact", "argumentHint": ""}, {"name": "review", "description": "Review", "argumentHint": "<pr>", "aliases": ["r"]}], "session_id": session})
@@ -114,6 +123,7 @@ def prompt(text):
     result("compacted")
   elif text == "plan":
     pending_permission["plan-1"] = True
+    state_changed("requires_action")
     emit({"type": "control_request", "request_id": "plan-1", "request": {"subtype": "can_use_tool", "tool_name": "ExitPlanMode", "input": {"plan": "Step one", "planFilePath": "/tmp/plan.md"}, "tool_use_id": "toolu_1", "requires_user_interaction": True}})
   elif text == "withdraw":
     emit({"type": "control_request", "request_id": "perm-2", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "sleep"}, "tool_use_id": "toolu_2"}})

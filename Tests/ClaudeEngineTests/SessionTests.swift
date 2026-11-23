@@ -275,7 +275,7 @@ struct SessionTests {
     }
 
     #expect(exited == true)
-    #expect(states == [.requiresAction, .idle])
+    #expect(states == [.running, .requiresAction, .idle])
     #expect(await session.state == .idle)
   }
 
