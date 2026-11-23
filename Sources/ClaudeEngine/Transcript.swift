@@ -146,6 +146,8 @@ public struct Transcript: Sendable {
   /// Failed calls do not count, and changes made through Bash are not tracked.
   public private(set) var changedFiles: [ChangedFile] = []
   private var toolCallIndex: [String: Int] = [:]
+  /// The date on the newest dated frame of any thread, which stands in for frames that carry none.
+  var latestDate: Date?
   private var turnIsOpen: Bool { turns.last.map { $0.result == nil && !$0.isEnded } ?? false }
 
   public init() {}
@@ -202,6 +204,7 @@ public struct Transcript: Sendable {
     if case .streamEvent = message.kind { return }
 
     let parent = message.raw["parent_tool_use_id"]?.string
+    latestDate = message.timestamp ?? latestDate
 
     if let parent, let index = tasks.firstIndex(where: { $0.id == parent }) {
       tasks[index].messages.append(message)
@@ -248,7 +251,7 @@ public struct Transcript: Sendable {
         if parent == nil, turnIsOpen { turns[turns.count - 1].toolCallIds.append(id) }
 
         guard name == "Agent" || name == "Task" else { continue }
-        tasks.append(ClaudeTask(id: id, toolUseId: id, parentId: parent, kind: .agent, description: input["description"]?.string ?? "", prompt: input["prompt"]?.string, subagentType: input["subagent_type"]?.string))
+        tasks.append(ClaudeTask(id: id, toolUseId: id, parentId: parent, kind: .agent, description: input["description"]?.string ?? "", prompt: input["prompt"]?.string, subagentType: input["subagent_type"]?.string, startedAt: message.timestamp))
       }
     case .user(let user):
       if parent == nil, message.raw["isReplay"]?.bool == true, turnIsOpen {
@@ -283,6 +286,8 @@ public struct Transcript: Sendable {
           tasks[index].status = .completed
           tasks[index].summary = content.text
         }
+
+        tasks[index].settleEnd(at: latestDate)
       }
     case .result(let result):
       if parent == nil, turnIsOpen { turns[turns.count - 1].result = result }

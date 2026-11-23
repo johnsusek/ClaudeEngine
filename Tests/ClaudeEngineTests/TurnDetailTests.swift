@@ -116,6 +116,47 @@ struct TurnDetailTests {
     #expect(transcript.changedFiles.map(\.isCreated) == [true, false])
   }
 
+  @Test func recordedAgentHasStartAndEnd() throws {
+    var transcript = Transcript()
+    var running: ClaudeTask?
+
+    for message in try fixtureMessages("subagent") {
+      transcript.apply(message)
+      if case .system("task_progress") = message.kind { running = transcript.tasks.first }
+    }
+
+    let agent = try #require(transcript.tasks.first)
+
+    #expect(running?.startedAt == (try date("2026-11-20T17:59:24.024Z")))
+    #expect(running?.endedAt == nil)
+    #expect(running?.duration == nil)
+    #expect(agent.startedAt == (try date("2026-11-20T17:59:24.024Z")))
+    // `task_updated` carries `end_time` in epoch milliseconds.
+    #expect(agent.endedAt == (try date("2026-11-20T17:59:28.667Z")))
+    #expect(agent.duration == .milliseconds(4643))
+  }
+
+  @Test func tasksWithoutDatesOfTheirOwnUseTheNearestFrame() throws {
+    let transcript = try transcript([
+      ["type": "assistant", "timestamp": "2026-11-20T10:00:00.000Z", "message": ["id": "m", "model": "x", "content": [["type": "tool_use", "id": "agent-1", "name": "Agent", "input": ["description": "Look"]], ["type": "tool_use", "id": "t1", "name": "Bash", "input": ["command": "sleep 5", "run_in_background": true]]]], "parent_tool_use_id": nil],
+      ["type": "assistant", "timestamp": "2026-11-20T10:00:03.000Z", "message": ["id": "m2", "model": "x", "content": [["type": "text", "text": "searching"]]], "parent_tool_use_id": "agent-1"],
+      ["type": "system", "subtype": "task_started", "task_id": "b1", "tool_use_id": "t1", "task_type": "local_bash", "description": "sleep 5"],
+      ["type": "system", "subtype": "task_started", "task_id": "m1", "task_type": "monitor", "description": "watch"],
+      ["type": "user", "timestamp": "2026-11-20T10:00:09.500Z", "message": ["content": [["type": "tool_result", "tool_use_id": "agent-1", "content": "Found it"]]], "parent_tool_use_id": nil, "tool_use_result": ["status": "completed"]],
+      ["type": "system", "subtype": "task_notification", "task_id": "b1", "tool_use_id": "t1", "status": "killed"]
+    ])
+    let agent = try #require(transcript.task("agent-1"))
+    let bash = try #require(transcript.task("b1"))
+    let monitor = try #require(transcript.task("m1"))
+
+    #expect(agent.duration == .milliseconds(9500))
+    // The Bash call's own frame dates its task; the monitor has no call, so the last dated frame does.
+    #expect(bash.startedAt == (try date("2026-11-20T10:00:00.000Z")))
+    #expect(bash.endedAt == (try date("2026-11-20T10:00:09.500Z")))
+    #expect(monitor.startedAt == (try date("2026-11-20T10:00:03.000Z")))
+    #expect(monitor.endedAt == nil)
+  }
+
   @Test func itemsListMainThreadBlocksInOrder() throws {
     let transcript = try transcript([
       ["type": "user", "isReplay": true, "uuid": "u1", "message": ["content": "Go"], "parent_tool_use_id": nil],

@@ -39,6 +39,8 @@ extension Transcript {
 
       if meta?.finished == true, let index = tasks.firstIndex(where: { $0.id == toolUseId }), tasks[index].status.isActive {
         tasks[index].status = .completed
+        // A background agent's lines are the only dated record of when it finished.
+        tasks[index].settleEnd(at: tasks[index].messages.last?.timestamp)
       }
     }
   }

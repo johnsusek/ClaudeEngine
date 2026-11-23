@@ -58,6 +58,20 @@ public struct ClaudeTask: Sendable, Identifiable {
   public internal(set) var outputFile: String?
   /// The subagent's messages, for agents.
   public internal(set) var messages: [Message] = []
+  /// The date on the Agent call's frame. For other tasks, whose frames carry no date, the last dated frame before the task appeared.
+  public internal(set) var startedAt: Date?
+  /// `end_time` from `task_updated` when the CLI sends it, else the date on the frame that ended the task
+  /// or the last dated frame before it. Nil while the task is active.
+  public internal(set) var endedAt: Date?
+
+  public var duration: Duration? { Duration(from: startedAt, to: endedAt) }
+}
+
+extension ClaudeTask {
+  /// A task that stopped being active ended at `date` unless the CLI gave its end time; an active one has no end.
+  mutating func settleEnd(at date: Date?) {
+    endedAt = status.isActive ? nil : endedAt ?? date
+  }
 }
 
 extension Transcript {
@@ -97,6 +111,7 @@ extension Transcript {
       guard let patch = raw["patch"] else { return }
       updateTask(taskId: raw["task_id"]?.string) { task in
         task.status = patch["status"]?.string.map(ClaudeTask.Status.init) ?? task.status
+        task.endedAt = patch["end_time"]?.number.map { Date(timeIntervalSince1970: $0 / 1000) } ?? task.endedAt
         task.description = patch["description"]?.string ?? task.description
         task.error = patch["error"]?.string ?? task.error
         task.isBackground = patch["is_backgrounded"]?.bool ?? task.isBackground
@@ -124,8 +139,9 @@ extension Transcript {
     }
 
     guard let index = tasks.firstIndex(where: { $0.id == toolUseId || ($0.taskId != nil && $0.taskId == taskId) }) else {
-      var task = ClaudeTask(id: key, toolUseId: toolUseId, taskId: taskId)
+      var task = ClaudeTask(id: key, toolUseId: toolUseId, taskId: taskId, startedAt: toolUseId.flatMap(toolCall)?.startedAt ?? latestDate)
       change(&task)
+      task.settleEnd(at: latestDate)
       tasks.append(task)
       return
     }
@@ -133,6 +149,7 @@ extension Transcript {
     tasks[index].toolUseId = toolUseId ?? tasks[index].toolUseId
     tasks[index].taskId = taskId ?? tasks[index].taskId
     change(&tasks[index])
+    tasks[index].settleEnd(at: latestDate)
   }
 
   private func parentTaskId(_ raw: JSONValue) -> String? {
