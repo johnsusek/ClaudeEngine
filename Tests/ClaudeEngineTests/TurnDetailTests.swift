@@ -92,6 +92,30 @@ struct TurnDetailTests {
     #expect(transcript.toolCall("read")?.lineDelta == nil)
   }
 
+  @Test func changedFilesSumLinesPerFile() throws {
+    func call(_ id: String, _ name: String, _ path: String, parent: JSONValue = nil) -> JSONValue {
+      ["type": "assistant", "message": ["id": "m", "model": "x", "content": [["type": "tool_use", "id": .string(id), "name": .string(name), "input": ["file_path": .string(path)]]]], "parent_tool_use_id": parent]
+    }
+
+    func result(_ id: String, _ output: JSONValue, isError: Bool = false, parent: JSONValue = nil) -> JSONValue {
+      ["type": "user", "message": ["content": [["type": "tool_result", "tool_use_id": .string(id), "content": "done", "is_error": .bool(isError)]]], "parent_tool_use_id": parent, "tool_use_result": output]
+    }
+
+    let transcript = try transcript([
+      call("w1", "Write", "/tmp/new.txt"), result("w1", ["type": "create", "filePath": "/tmp/new.txt", "content": "one\ntwo\n", "structuredPatch": []]),
+      call("e1", "Edit", "/tmp/old.txt"), result("e1", ["filePath": "/tmp/old.txt", "structuredPatch": [["lines": [" keep", "-a", "+b", "+c"]]]]),
+      call("agent", "Agent", ""),
+      call("e2", "Edit", "/tmp/new.txt", parent: "agent"), result("e2", ["filePath": "/tmp/new.txt", "structuredPatch": [["lines": ["-two", "+2"]]]], parent: "agent"),
+      call("e3", "Edit", "/tmp/old.txt"), result("e3", "String to replace not found", isError: true),
+      call("w2", "Write", "/tmp/old.txt"), result("w2", ["type": "update", "filePath": "/tmp/old.txt", "content": "x\n", "structuredPatch": [["lines": ["-b", "-c", "+x"]]]]),
+      call("r1", "Read", "/tmp/other.txt"), result("r1", ["type": "text", "file": ["filePath": "/tmp/other.txt", "content": "one"]])
+    ])
+
+    #expect(transcript.changedFiles.map(\.path) == ["/tmp/new.txt", "/tmp/old.txt"])
+    #expect(transcript.changedFiles.map(\.lineDelta) == [LineDelta(added: 3, removed: 1), LineDelta(added: 3, removed: 3)])
+    #expect(transcript.changedFiles.map(\.isCreated) == [true, false])
+  }
+
   @Test func itemsListMainThreadBlocksInOrder() throws {
     let transcript = try transcript([
       ["type": "user", "isReplay": true, "uuid": "u1", "message": ["content": "Go"], "parent_tool_use_id": nil],

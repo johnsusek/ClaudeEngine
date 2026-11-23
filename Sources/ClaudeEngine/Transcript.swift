@@ -20,6 +20,26 @@ public struct LineDelta: Sendable, Hashable {
     self.added = added
     removed = lines.count { $0.hasPrefix("-") }
   }
+
+  init(added: Int, removed: Int) {
+    self.added = added
+    self.removed = removed
+  }
+
+  static func + (left: LineDelta, right: LineDelta) -> LineDelta {
+    LineDelta(added: left.added + right.added, removed: left.removed + right.removed)
+  }
+}
+
+/// A file the session's Edit and Write calls changed.
+public struct ChangedFile: Sendable, Hashable, Identifiable {
+  public let path: String
+  /// Lines added and removed, summed across the calls that changed the file.
+  public internal(set) var lineDelta: LineDelta
+  /// The file did not exist until this session wrote it.
+  public internal(set) var isCreated: Bool
+
+  public var id: String { path }
 }
 
 /// A tool_use block paired with its tool_result.
@@ -122,6 +142,9 @@ public struct Transcript: Sendable {
   public private(set) var toolCalls: [ToolCall] = []
   /// Agents, background Bash commands, monitors and workflows.
   public internal(set) var tasks: [ClaudeTask] = []
+  /// The files Edit and Write calls changed, subagents' calls included, in the order they were first changed.
+  /// Failed calls do not count, and changes made through Bash are not tracked.
+  public private(set) var changedFiles: [ChangedFile] = []
   private var toolCallIndex: [String: Int] = [:]
   private var turnIsOpen: Bool { turns.last.map { $0.result == nil && !$0.isEnded } ?? false }
 
@@ -159,6 +182,20 @@ public struct Transcript: Sendable {
   /// Closes the open turn without a result, as a process that exits mid-turn leaves it. Its status becomes `ended`.
   public mutating func endTurn() {
     if turnIsOpen { turns[turns.count - 1].isEnded = true }
+  }
+
+  /// Adds a finished Edit or Write call's lines to its file's entry in `changedFiles`.
+  private mutating func recordChange(by call: ToolCall) {
+    guard let delta = call.lineDelta, let path = call.output?["filePath"]?.string ?? call.input["file_path"]?.string else { return }
+    let isCreated = call.output?["type"]?.string == "create"
+
+    guard let index = changedFiles.firstIndex(where: { $0.path == path }) else {
+      changedFiles.append(ChangedFile(path: path, lineDelta: delta, isCreated: isCreated))
+      return
+    }
+
+    changedFiles[index].lineDelta = changedFiles[index].lineDelta + delta
+    changedFiles[index].isCreated = changedFiles[index].isCreated || isCreated
   }
 
   public mutating func apply(_ message: Message) {
@@ -230,6 +267,7 @@ public struct Transcript: Sendable {
           toolCalls[index].output = user.toolUseResult
           toolCalls[index].lineDelta = isError ? nil : LineDelta(output: user.toolUseResult)
           toolCalls[index].endedAt = message.timestamp
+          recordChange(by: toolCalls[index])
         }
 
         guard let index = tasks.firstIndex(where: { $0.id == toolUseId }) else { continue }
