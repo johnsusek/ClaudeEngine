@@ -54,7 +54,7 @@ public final class Workspace {
       sessionsById[summary.id] = session
     }
 
-    // A session started here has no transcript until its first turn, so live ones stay.
+    // A session started here has no transcript until its first turn, so live ones stay until `close` drops them.
     sessionsById = sessionsById.filter { seen.contains($0.key) || $0.value.live != nil }
     rebuild()
   }
@@ -80,8 +80,24 @@ public final class Workspace {
     }
 
     rebuild()
-    try await session.live?.start()
+
+    do {
+      try await session.live?.start()
+    } catch {
+      try? forget(session)
+      throw error
+    }
+
     return session
+  }
+
+  /// Closes the session's process. A session that never ran a turn has nothing on disk,
+  /// so it also leaves the workspace and `records.json`.
+  public func close(_ session: Session) async throws {
+    let neverRan = session.transcriptFile == nil && session.transcript.turns.isEmpty
+    let forgotten = Result { if neverRan { try forget(session) } }
+    await session.live?.close()
+    try forgotten.get()
   }
 
   /// Resumes a session's conversation in a new process, unless one is already running.
@@ -120,6 +136,12 @@ public final class Workspace {
     records[session.id, default: Record()].isArchived = isArchived
     session.isArchived = isArchived
     try save()
+  }
+
+  private func forget(_ session: Session) throws {
+    sessionsById[session.id] = nil
+    rebuild()
+    if records.removeValue(forKey: session.id) != nil { try save() }
   }
 
   /// Files every session under its project, applies records and links subsessions to their parents.

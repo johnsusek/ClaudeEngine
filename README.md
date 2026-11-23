@@ -119,7 +119,7 @@ let child = try await workspace.start(in: parent.workingDirectory, parent: paren
 try await child.live?.send("Write the tests")
 ```
 
-- `Workspace` scans `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR/projects`) on `reload()`, reading each transcript's first message line and last 64 KB. `start(in:parent:)` begins a new session, `open(_:)` resumes one, and `rename` and `setArchived` change what the CLI does not store.
+- `Workspace` scans `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR/projects`) on `reload()`, reading each transcript's first message line and last 64 KB. `start(in:parent:)` begins a new session, `open(_:)` resumes one, and `rename` and `setArchived` change what the CLI does not store. `close(_:)` ends a session's process; a session that never ran a turn has no transcript on disk, so `close` also removes it from the workspace and from `records.json`, as does a `start` whose process fails to launch.
 - `Project` is a working directory, newest session first. Sessions run in `<project>/.claude/worktrees/<name>` are filed under the project with `worktree` set.
 - `Session` is one conversation: title (the app's, then the CLI's custom title, then the last prompt), branch, dates, `parent` and `children`, `isArchived`, `transcript`, and `live` while a process is attached. `Workspace.loadHistory(_:)` fills `transcript` from disk; `open(_:)` calls it before resuming.
 - `LiveSession` owns a `ClaudeSession`, appends its messages to the session's `transcript`, and keeps `streaming` (the reply in flight), `taskList`, `state` and `pendingPermissions`. A permission prompt waits until `respond(to:with:)` answers it. Sessions started or opened here turn on `replayUserMessages`, so prompts appear in the transcript.

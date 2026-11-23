@@ -133,6 +133,48 @@ struct WorkspaceTests {
     await live.close()
   }
 
+  @Test func closingABlankSessionForgetsIt() async throws {
+    defer { try? FileManager.default.removeItem(at: root) }
+    let repo = root.appending(path: "repo")
+    try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+    try writeTranscript("parent", folder: "-repo", lines: [message(cwd: repo.path)], age: 0)
+
+    let workspace = try makeWorkspace()
+    try await workspace.reload()
+    let parent = try #require(workspace.session("parent"))
+    let blank = try await workspace.start(in: repo, parent: parent)
+    let used = try await workspace.start(in: repo, parent: parent)
+    let records = { try String(contentsOf: workspace.recordsURL, encoding: .utf8) }
+
+    try await used.live?.send("hello")
+    try await until { used.transcript.turns.first?.status == .completed }
+    #expect(try records().contains(blank.id))
+
+    try await workspace.close(blank)
+    try await workspace.close(used)
+
+    #expect(blank.live?.isRunning == false)
+    #expect(used.live?.isRunning == false)
+    #expect(workspace.session(blank.id) == nil)
+    #expect(workspace.session(used.id) === used)
+    #expect(parent.children.map(\.id) == [used.id])
+    #expect(!(try records().contains(blank.id)))
+    #expect(try records().contains(used.id))
+
+    // A reload keeps the used session, whose transcript the fake CLI never writes, and does not bring the blank one back.
+    try await workspace.reload()
+    #expect(workspace.session(blank.id) == nil)
+    #expect(workspace.projects.first?.sessions.map(\.id).sorted() == ["parent", used.id].sorted())
+  }
+
+  @Test func failedStartLeavesNoSession() async throws {
+    defer { try? FileManager.default.removeItem(at: root) }
+    let workspace = Workspace(recordsDirectory: recordsDirectory, projectsDirectory: projectsDirectory, installation: ClaudeInstallation(executable: root.appending(path: "missing"), searchPath: "/usr/bin:/bin"))
+
+    await #expect(throws: (any Error).self) { try await workspace.start(in: FileManager.default.temporaryDirectory) }
+    #expect(workspace.projects.isEmpty)
+  }
+
   @Test func streamingHoldsTheReplyUntilTheTranscriptHasIt() async throws {
     defer { try? FileManager.default.removeItem(at: root) }
     let workspace = try makeWorkspace()
