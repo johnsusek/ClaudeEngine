@@ -6,6 +6,7 @@ lock = threading.Lock()
 session = "11111111-2222-3333-4444-555555555555"
 pending_permission = {}
 lingering = []
+turns = []
 models = {"default": "claude-test", "small": "claude-small", "opus": "claude-opus"}
 
 def flag(name, default):
@@ -45,7 +46,8 @@ def control(request_id, request):
     success(request_id, {"commands": [{"name": "compact", "description": "Compact", "argumentHint": ""}], "agents": [], "models": [{"value": "default", "displayName": "Default", "description": "Default model", "resolvedModel": "claude-test", "supportedEffortLevels": ["low", "medium", "high"], "supportsFastMode": True, "supportsAutoMode": True}, {"value": "small", "displayName": "Small", "description": "Small model", "resolvedModel": "claude-small"}], "account": {"email": "test@example.com", "subscriptionType": "max"}, "output_style": "default", "available_output_styles": ["default"], "claude_code_version": "9.9.9", "current_permission_mode": state["mode"], "fast_mode_state": "off", "fast_mode_disabled_reason": "sdk_opt_in_required"})
   elif subtype == "get_context_usage":
     # Answered late so a request sent after it is answered first.
-    threading.Timer(0.3, success, [request_id, {"categories": [{"id": "messages", "name": "Messages", "tokens": 120, "color": "x", "kind": "used"}], "totalTokens": 120, "maxTokens": 200000, "rawMaxTokens": 200000, "percentage": 0.06, "model": "claude-test", "gridRows": []}]).start()
+    tokens = 120 + 1000 * len(turns)
+    threading.Timer(0.3, success, [request_id, {"categories": [{"id": "messages", "name": "Messages", "tokens": tokens, "color": "x", "kind": "used"}], "totalTokens": tokens, "maxTokens": 200000, "rawMaxTokens": 200000, "percentage": 0.06, "model": state["model"], "gridRows": []}]).start()
   elif subtype == "mcp_status":
     success(request_id, {"mcpServers": [{"name": "files", "status": "connected"}]})
   elif subtype == "get_usage":
@@ -97,6 +99,7 @@ def control(request_id, request):
     error(request_id, "Unsupported control request subtype: " + str(subtype))
 
 def prompt(text):
+  turns.append(text)
   system_init()
 
   if text == "permission":

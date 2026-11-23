@@ -275,6 +275,24 @@ struct WorkspaceTests {
     await live.close()
   }
 
+  @Test func contextUsageIsReadAtLaunchAndAfterEachTurn() async throws {
+    defer { try? FileManager.default.removeItem(at: root) }
+    let workspace = try makeWorkspace()
+    let session = try await workspace.start(in: FileManager.default.temporaryDirectory)
+    let live = try #require(session.live)
+
+    try await until { live.contextUsage?.totalTokens == 120 }
+    #expect(live.contextUsage?.maxTokens == 200_000)
+
+    try await live.send("hello")
+    try await until { live.contextUsage?.totalTokens == 1120 }
+    try await live.send("again")
+    try await until { live.contextUsage?.totalTokens == 2120 }
+    #expect(live.issues.isEmpty)
+
+    await live.close()
+  }
+
   @Test func permissionModeFollowsTheCLI() async throws {
     defer { try? FileManager.default.removeItem(at: root) }
     let workspace = try makeWorkspace()

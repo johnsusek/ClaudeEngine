@@ -21,6 +21,8 @@ public final class LiveSession {
   public private(set) var permissionMode: PermissionMode?
   /// Whether the session asks for fast output. The CLI honors it when the model and the account allow.
   public private(set) var fastMode = false
+  /// How full the context window is. Read once the process is up, after every turn's result and after a change of model, which changes the window.
+  public private(set) var contextUsage: ContextUsage?
   /// Permission prompts waiting on `respond`, oldest first.
   public private(set) var pendingPermissions: [PermissionRequest] = []
   /// Protocol errors and requests the engine could not serve.
@@ -39,6 +41,7 @@ public final class LiveSession {
   @ObservationIgnored private var eventLoop: Task<Void, Never>?
   /// Counts `get_settings` reads, so a reply that a newer read has overtaken is dropped.
   @ObservationIgnored private var appliedReads = 0
+  @ObservationIgnored private var usageReads = 0
 
   init(options: SessionOptions, session: Session) {
     self.session = session
@@ -61,6 +64,7 @@ public final class LiveSession {
     permissionMode = info.currentPermissionMode
     fastMode = (info.fastModeState ?? "off") != "off"
     await readApplied()
+    Task { await readContextUsage() }
   }
 
   /// `value` is one of `initializeInfo.models`. It applies from the next request, also mid-turn.
@@ -68,6 +72,7 @@ public final class LiveSession {
     try await engine.setModel(value)
     session?.settings.model = value
     await readApplied()
+    await readContextUsage()
   }
 
   /// A level from `modelInfo.supportedEffortLevels`.
@@ -146,6 +151,18 @@ public final class LiveSession {
     }
   }
 
+  private func readContextUsage() async {
+    usageReads += 1
+    let read = usageReads
+
+    do {
+      let usage = try await engine.contextUsage(summary: true)
+      if read == usageReads { contextUsage = usage }
+    } catch {
+      if isRunning { issues.append("Could not read the context usage: \(error.localizedDescription)") }
+    }
+  }
+
   /// Takes a permission mode the CLI reports, which is also the mode a resumed session should come back in.
   private func follow(_ mode: PermissionMode) {
     guard mode != permissionMode else { return }
@@ -178,7 +195,10 @@ public final class LiveSession {
       case .result where message.raw["parent_tool_use_id"]?.string == nil:
         activity = nil
         // A slash command or a fallback can change the model and effort during a turn.
-        Task { await readApplied() }
+        Task {
+          await readApplied()
+          await readContextUsage()
+        }
       default:
         break
       }
