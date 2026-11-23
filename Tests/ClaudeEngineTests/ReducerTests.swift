@@ -52,6 +52,14 @@ struct TaskListTests {
     #expect(list.tasks[1].owner == "agent")
   }
 
+  @Test func rebuildsFromATranscript() throws {
+    var transcript = Transcript()
+    for message in try fixtureMessages("tasks") { transcript.apply(message) }
+
+    #expect(TaskList(transcript).tasks.map { "\($0.id):\($0.subject):\($0.status.rawValue)" } == ["1:Write greeting:completed"])
+    #expect(TaskList(Transcript()).tasks.isEmpty)
+  }
+
   @Test func taskToolsOptionSetsEnvironment() {
     var options = SessionOptions(workingDirectory: URL(filePath: "/tmp"))
     #expect(options.environment(searchPath: "/bin")["CLAUDE_CODE_ENABLE_TODO_TOOLS"] == nil)

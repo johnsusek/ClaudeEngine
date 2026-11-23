@@ -133,6 +133,30 @@ struct WorkspaceTests {
     await live.close()
   }
 
+  @Test func openSeedsTheTaskListFromHistory() async throws {
+    defer { try? FileManager.default.removeItem(at: root) }
+    let repo = root.appending(path: "repo")
+    try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+    try writeTranscript("a", folder: "-repo", lines: [
+      ["type": "user", "cwd": .string(repo.path), "turnPosition": ["turnIndex": 1], "message": ["role": "user", "content": "Plan it"]],
+      ["type": "assistant", "message": ["id": "m1", "model": "claude-test", "role": "assistant", "content": [["type": "tool_use", "id": "t1", "name": "TaskCreate", "input": ["subject": "Write tests", "description": "Cover the reducer", "activeForm": "Writing tests"]]]]],
+      ["type": "user", "toolUseResult": ["task": ["id": "1", "subject": "Write tests"]], "message": ["role": "user", "content": [["type": "tool_result", "tool_use_id": "t1", "content": "Task #1 created"]]]],
+      ["type": "assistant", "message": ["id": "m2", "model": "claude-test", "role": "assistant", "content": [["type": "tool_use", "id": "t2", "name": "TaskUpdate", "input": ["taskId": "1", "status": "in_progress"]]]]],
+      ["type": "user", "toolUseResult": ["success": true, "taskId": "1"], "message": ["role": "user", "content": [["type": "tool_result", "tool_use_id": "t2", "content": "Updated task #1"]]]]
+    ], age: 0)
+
+    let workspace = try makeWorkspace()
+    try await workspace.reload()
+    let session = try #require(workspace.session("a"))
+    let live = try await workspace.open(session)
+
+    #expect(live.taskList.tasks.map(\.subject) == ["Write tests"])
+    #expect(live.taskList.tasks.first?.status == .inProgress)
+    #expect(live.taskList.tasks.first?.activeForm == "Writing tests")
+
+    await live.close()
+  }
+
   @Test func closingABlankSessionForgetsIt() async throws {
     defer { try? FileManager.default.removeItem(at: root) }
     let repo = root.appending(path: "repo")

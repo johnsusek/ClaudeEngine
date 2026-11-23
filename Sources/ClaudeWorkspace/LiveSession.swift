@@ -24,6 +24,8 @@ public final class LiveSession {
 
   init(options: SessionOptions, session: Session) {
     self.session = session
+    // A resumed session's history already holds its task calls.
+    taskList = TaskList(session.transcript)
     let owner = Owner()
     engine = ClaudeSession(options: options) { request in
       guard let live = await owner.live else { return .deny(message: "The session closed.") }

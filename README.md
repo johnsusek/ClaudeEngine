@@ -104,7 +104,7 @@ These structs fold the message stream into state a UI can render. Feed each `Mes
 
   `Transcript(contentsOf:)` rebuilds a past session from the CLI's `<session id>.jsonl` and its `subagents/` folder. Each turn opens at a line with `turnPosition`, and `Turn.origin` records whether a person, a task notification, a schedule or another session started it. The files hold no result frames, so loaded turns end as `.ended`, and only agents appear in `tasks`. Lines from rewound branches stay in, in file order, because the `parentUuid` chain also branches at parallel tool calls. A line that fails to decode throws `EngineError.historyLine` with its file and line number.
 - `StreamingMessage` holds the reply as the CLI writes it: every text, thinking or tool-use block (a tool use with its partial input JSON) that a stream event has started and no `assistant` frame has delivered. When an `assistant` frame arrives, the blocks in it leave `StreamingMessage`, so a UI that draws `Transcript` and then `StreamingMessage.blocks` shows each block exactly once. It ignores subagents' stream events.
-- `TaskList` tracks TaskCreate, TaskUpdate, TaskList and TaskGet. These tools only exist in `-p` mode when `options.enableTaskTools` is on.
+- `TaskList` tracks TaskCreate, TaskUpdate, TaskList and TaskGet. `TaskList(transcript)` rebuilds the list from a loaded transcript. These tools only exist in `-p` mode when `options.enableTaskTools` is on.
 
 ## Workspace
 
@@ -122,7 +122,7 @@ try await child.live?.send("Write the tests")
 - `Workspace` scans `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR/projects`) on `reload()`, reading each transcript's first message line and last 64 KB. `start(in:parent:)` begins a new session, `open(_:)` resumes one, and `rename` and `setArchived` change what the CLI does not store. `close(_:)` ends a session's process. A session that never ran a turn has no transcript on disk, so `close` also drops it from the workspace and from `records.json`; `start` does the same when its process fails to launch.
 - `Project` is a working directory, newest session first. Sessions run in `<project>/.claude/worktrees/<name>` are filed under the project with `worktree` set.
 - `Session` is one conversation: title (the app's, then the CLI's custom title, then the last prompt), branch, dates, `parent` and `children`, `isArchived`, `transcript`, and `live` while a process is attached. `Workspace.loadHistory(_:)` fills `transcript` from disk; `open(_:)` calls it before resuming.
-- `LiveSession` owns a `ClaudeSession`, appends its messages to the session's `transcript`, and keeps `streaming` (the reply in flight), `taskList`, `state` and `pendingPermissions`. A permission prompt waits until `respond(to:with:)` answers it. Sessions started or opened here turn on `replayUserMessages`, so prompts appear in the transcript.
+- `LiveSession` owns a `ClaudeSession`, appends its messages to the session's `transcript`, and keeps `streaming` (the reply in flight), `taskList`, `state` and `pendingPermissions`. `open(_:)` seeds `taskList` from the loaded history, so a resumed session shows the tasks it had. A permission prompt waits until `respond(to:with:)` answers it. Sessions started or opened here turn on `replayUserMessages`, so prompts appear in the transcript.
 
 Subsession links, app titles and archived flags live in `records.json` in the records directory. Session objects keep their identity across reloads, so views and live processes survive a rescan.
 

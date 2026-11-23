@@ -27,6 +27,15 @@ public struct TaskList: Sendable {
 
   public init() {}
 
+  /// The list a loaded transcript's task calls leave behind: the main thread's, then each subagent's.
+  public init(_ transcript: Transcript) {
+    for message in transcript.messages { apply(message) }
+
+    for task in transcript.tasks {
+      for message in task.messages { apply(message) }
+    }
+  }
+
   /// Feeds one message. Returns true when `tasks` changed.
   @discardableResult
   public mutating func apply(_ message: Message) -> Bool {
