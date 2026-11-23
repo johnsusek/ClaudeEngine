@@ -11,6 +11,8 @@ public final class LiveSession {
   /// The reply being written. Its blocks follow the session's `transcript` with no overlap.
   public private(set) var streaming = StreamingMessage()
   public private(set) var initializeInfo: InitializeInfo?
+  /// The CLI's own line on what it is doing now, from `system/task_summary`. Nil between turns, and for a host the CLI sends no summaries.
+  public private(set) var activity: String?
   /// Permission prompts waiting on `respond`, oldest first.
   public private(set) var pendingPermissions: [PermissionRequest] = []
   /// Protocol errors and requests the engine could not serve.
@@ -94,6 +96,12 @@ public final class LiveSession {
       session?.transcript.apply(message)
       taskList.apply(message)
       streaming.apply(message)
+
+      switch message.kind {
+      case .taskSummary(let detail): activity = detail
+      case .result where message.raw["parent_tool_use_id"]?.string == nil: activity = nil
+      default: break
+      }
     case .stateChanged(let state):
       self.state = state
     case .requestWithdrawn(let requestId):
@@ -107,6 +115,7 @@ public final class LiveSession {
     case .exited(let exit):
       self.exit = exit
       state = .idle
+      activity = nil
       // No result frame is coming for a turn the process left open.
       session?.transcript.endTurn()
       for requestId in Array(answers.keys) { withdraw(requestId) }

@@ -5,6 +5,9 @@ import Foundation
 public struct Message: Sendable {
   public enum Kind: Sendable {
     case systemInit(SystemInit)
+    /// `system/task_summary`: the CLI's one line on what it is doing now, nil when it goes idle.
+    /// The CLI sends these only to hosts it writes summaries for, which it decides from `CLAUDE_CODE_ENTRYPOINT`.
+    case taskSummary(String?)
     case system(subtype: String)
     case assistant(AssistantMessage)
     case user(UserMessage)
@@ -39,6 +42,8 @@ public struct Message: Sendable {
     switch type {
     case "system" where raw["subtype"]?.string == "init":
       kind = .systemInit(try decoder.decode(SystemInit.self, from: data))
+    case "system" where raw["subtype"]?.string == "task_summary":
+      kind = .taskSummary(raw["detail"]?.string)
     case "system":
       kind = .system(subtype: raw["subtype"]?.string ?? "")
     case "assistant":

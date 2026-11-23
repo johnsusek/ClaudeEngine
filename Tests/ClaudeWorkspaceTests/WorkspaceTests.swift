@@ -216,6 +216,24 @@ struct WorkspaceTests {
     await live.close()
   }
 
+  @Test func activityFollowsTaskSummaryAndClearsWithTheTurn() async throws {
+    defer { try? FileManager.default.removeItem(at: root) }
+    let workspace = try makeWorkspace()
+    let session = try await workspace.start(in: FileManager.default.temporaryDirectory)
+    let live = try #require(session.live)
+
+    #expect(live.activity == nil)
+    try await live.send("summary")
+    try await until { live.activity == "Reading the docs" }
+    #expect(session.transcript.turns.first?.status == .running)
+
+    // The fake CLI sends no clearing frame, so the result alone ends the activity.
+    try await until { session.transcript.turns.first?.status == .completed }
+    #expect(live.activity == nil)
+
+    await live.close()
+  }
+
   @Test func permissionPromptWaitsForResponse() async throws {
     defer { try? FileManager.default.removeItem(at: root) }
     try FileManager.default.createDirectory(at: projectsDirectory, withIntermediateDirectories: true)

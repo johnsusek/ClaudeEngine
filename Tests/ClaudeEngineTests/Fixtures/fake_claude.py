@@ -99,6 +99,9 @@ def prompt(text):
     sys.stderr.write("warming up\nfatal: boom")
     sys.stderr.flush()
     sys.exit(3)
+  elif text == "summary":
+    emit({"type": "system", "subtype": "task_summary", "detail": "Reading the docs", "session_id": session})
+    threading.Timer(0.3, result, ["summary"]).start()
   elif text == "linger":
     lingering.append(True)
     result("linger")
