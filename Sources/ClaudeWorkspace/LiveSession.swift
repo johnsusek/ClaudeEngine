@@ -107,6 +107,8 @@ public final class LiveSession {
     case .exited(let exit):
       self.exit = exit
       state = .idle
+      // No result frame is coming for a turn the process left open.
+      session?.transcript.endTurn()
       for requestId in Array(answers.keys) { withdraw(requestId) }
     }
   }

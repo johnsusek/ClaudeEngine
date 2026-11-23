@@ -13,7 +13,8 @@ public struct LineDelta: Sendable, Hashable {
     var added = lines.count { $0.hasPrefix("+") }
 
     if hunks.isEmpty, output?["type"]?.string == "create", let content = output?["content"]?.string, !content.isEmpty {
-      added = content.utf8.count { $0 == UInt8(ascii: "\n") } + (content.hasSuffix("\n") ? 0 : 1)
+      // Bytes, not characters: "\r\n" is one Character, which would hide the final newline.
+      added = content.utf8.count { $0 == UInt8(ascii: "\n") } + (content.utf8.last == UInt8(ascii: "\n") ? 0 : 1)
     }
 
     self.added = added
@@ -56,8 +57,8 @@ public struct TurnItem: Sendable, Hashable, Identifiable {
     case thinking(String)
     /// An id into `Transcript.toolCalls`.
     case toolCall(String)
-    /// A prompt the CLI took while the turn was running.
-    case prompt([ContentBlock])
+    /// A prompt the CLI took while the turn was running, and where it came from when the CLI says: `human`, `task_notification` and others.
+    case prompt([ContentBlock], origin: String?)
   }
 
   /// The tool_use id for a tool call; otherwise the message's uuid and the block's index, which a reload from disk keeps.
@@ -155,8 +156,8 @@ public struct Transcript: Sendable {
     return sections.joined(separator: "\n\n") + "\n"
   }
 
-  /// Closes the open turn without a result.
-  mutating func endTurn() {
+  /// Closes the open turn without a result, as a process that exits mid-turn leaves it. Its status becomes `ended`.
+  public mutating func endTurn() {
     if turnIsOpen { turns[turns.count - 1].isEnded = true }
   }
 
@@ -218,7 +219,7 @@ public struct Transcript: Sendable {
           turns[turns.count - 1].prompt = user.content
           turns[turns.count - 1].origin = message.raw["turnOrigin"]?.string
         } else if !user.content.text.isEmpty {
-          turns[turns.count - 1].items.append(TurnItem(id: "\(itemPrefix)#0", content: .prompt(user.content)))
+          turns[turns.count - 1].items.append(TurnItem(id: "\(itemPrefix)#0", content: .prompt(user.content, origin: message.raw["turnOrigin"]?.string)))
         }
       }
 

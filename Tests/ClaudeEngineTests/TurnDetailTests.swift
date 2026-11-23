@@ -71,6 +71,7 @@ struct TurnDetailTests {
       call("edit", "Edit"), result("edit", ["filePath": "/tmp/a.txt", "oldString": "two", "newString": "2", "structuredPatch": patch]),
       call("create", "Write"), result("create", ["type": "create", "filePath": "/tmp/a.txt", "content": "one\ntwo\nthree\n", "structuredPatch": []]),
       call("ragged", "Write"), result("ragged", ["type": "create", "filePath": "/tmp/a.txt", "content": "one\r\ntwo", "structuredPatch": []]),
+      call("crlf", "Write"), result("crlf", ["type": "create", "filePath": "/tmp/a.txt", "content": "one\r\ntwo\r\n", "structuredPatch": []]),
       call("empty", "Write"), result("empty", ["type": "create", "filePath": "/tmp/a.txt", "content": "", "structuredPatch": []]),
       call("update", "Write"), result("update", ["type": "update", "filePath": "/tmp/a.txt", "content": "a\nb\n", "structuredPatch": [["lines": ["-a", "+b"]]]]),
       call("failed", "Edit"), result("failed", "String to replace not found", isError: true),
@@ -83,6 +84,7 @@ struct TurnDetailTests {
     #expect(transcript.toolCall("create")?.lineDelta?.added == 3)
     #expect(transcript.toolCall("create")?.lineDelta?.removed == 0)
     #expect(transcript.toolCall("ragged")?.lineDelta?.added == 2)
+    #expect(transcript.toolCall("crlf")?.lineDelta?.added == 2)
     #expect(transcript.toolCall("empty")?.lineDelta?.added == 0)
     #expect(transcript.toolCall("update")?.lineDelta?.added == 1)
     #expect(transcript.toolCall("update")?.lineDelta?.removed == 1)
@@ -96,7 +98,7 @@ struct TurnDetailTests {
       ["type": "assistant", "uuid": "a1", "message": ["id": "m1", "model": "x", "content": [["type": "thinking", "thinking": "Hmm", "signature": "s"], ["type": "text", "text": "Looking."]]], "parent_tool_use_id": nil],
       ["type": "assistant", "uuid": "a2", "message": ["id": "m1", "model": "x", "content": [["type": "tool_use", "id": "agent-1", "name": "Agent", "input": ["description": "Scan"]]]], "parent_tool_use_id": nil],
       ["type": "assistant", "uuid": "x1", "message": ["id": "m2", "model": "x", "content": [["type": "text", "text": "inside the agent"], ["type": "tool_use", "id": "read-1", "name": "Read", "input": [:]]]], "parent_tool_use_id": "agent-1"],
-      ["type": "user", "isReplay": true, "uuid": "u2", "message": ["content": "Also check b"], "parent_tool_use_id": nil],
+      ["type": "user", "isReplay": true, "uuid": "u2", "turnOrigin": "task_notification", "message": ["content": "Also check b"], "parent_tool_use_id": nil],
       ["type": "user", "uuid": "u3", "message": ["content": [["type": "tool_result", "tool_use_id": "agent-1", "content": "ok"]]], "parent_tool_use_id": nil],
       ["type": "assistant", "message": ["id": "m3", "model": "x", "content": [["type": "redacted_thinking", "data": "zzz"], ["type": "text", "text": "Done."]]], "parent_tool_use_id": nil],
       ["type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "duration_ms": 5, "duration_api_ms": 4],
@@ -107,23 +109,42 @@ struct TurnDetailTests {
     #expect(transcript.turns.count == 2)
     #expect(transcript.turns[0].prompt?.text == "Go")
     #expect(transcript.turns[0].items.map(\.id) == ["a1#0", "a1#1", "agent-1", "u2#0", "message-5#0", "message-5#1"])
-    #expect(transcript.turns[0].items.map(\.content) == [.thinking("Hmm"), .text("Looking."), .toolCall("agent-1"), .prompt([.text("Also check b")]), .thinking(""), .text("Done.")])
+    #expect(transcript.turns[0].items.map(\.content) == [.thinking("Hmm"), .text("Looking."), .toolCall("agent-1"), .prompt([.text("Also check b")], origin: "task_notification"), .thinking(""), .text("Done.")])
     #expect(transcript.turns[0].toolCallIds == ["agent-1"])
     // A prompt that arrives after the turn has content stays in order instead of becoming the turn's prompt.
     #expect(transcript.turns[1].prompt == nil)
-    #expect(transcript.turns[1].items.map(\.content) == [.text("A task finished."), .prompt([.text("Thanks")])])
+    #expect(transcript.turns[1].items.map(\.content) == [.text("A task finished."), .prompt([.text("Thanks")], origin: nil)])
   }
 
-  @Test func loadedItemsKeepTheirIds() throws {
+  @Test func loadedItemsHaveTheIdsTheyHadLive() throws {
     let file = FileManager.default.temporaryDirectory.appending(path: "claude-items-\(UUID().uuidString).jsonl")
     defer { try? FileManager.default.removeItem(at: file) }
-    let lines: [JSONValue] = [
-      ["type": "user", "uuid": "u1", "turnPosition": ["turnIndex": 1], "message": ["role": "user", "content": "Go"]],
-      ["type": "assistant", "uuid": "a1", "message": ["id": "m1", "model": "x", "role": "assistant", "content": [["type": "text", "text": "On it."]]]],
-      ["type": "assistant", "uuid": "a2", "message": ["id": "m1", "model": "x", "role": "assistant", "content": [["type": "tool_use", "id": "t1", "name": "Bash", "input": ["command": "ls"]]]]]
+    let replies: [JSONValue] = [
+      ["type": "assistant", "uuid": "a1", "message": ["id": "m1", "model": "x", "role": "assistant", "content": [["type": "thinking", "thinking": "Hmm", "signature": "s"], ["type": "text", "text": "On it."]]], "parent_tool_use_id": nil],
+      ["type": "assistant", "uuid": "a2", "message": ["id": "m1", "model": "x", "role": "assistant", "content": [["type": "tool_use", "id": "t1", "name": "Bash", "input": ["command": "ls"]]]], "parent_tool_use_id": nil]
     ]
-    try lines.map { String(decoding: try $0.encoded(), as: UTF8.self) }.joined(separator: "\n").write(to: file, atomically: true, encoding: .utf8)
+    let live = try transcript([["type": "user", "isReplay": true, "uuid": "u1", "message": ["content": "Go"], "parent_tool_use_id": nil]] + replies)
+    let saved: [JSONValue] = [["type": "user", "uuid": "u1", "turnPosition": ["turnIndex": 1], "message": ["role": "user", "content": "Go"]]] + replies
+    try saved.map { String(decoding: try $0.encoded(), as: UTF8.self) }.joined(separator: "\n").write(to: file, atomically: true, encoding: .utf8)
+    let loaded = try Transcript(contentsOf: file)
 
-    #expect(try Transcript(contentsOf: file).turns.first?.items == [TurnItem(id: "a1#0", content: .text("On it.")), TurnItem(id: "t1", content: .toolCall("t1"))])
+    #expect(live.turns.first?.items.map(\.id) == ["a1#0", "a1#1", "t1"])
+    #expect(loaded.turns.first?.items == live.turns.first?.items)
+  }
+
+  @Test func endingATurnClosesItWithoutAResult() throws {
+    var transcript = try transcript([
+      ["type": "user", "isReplay": true, "timestamp": "2026-11-20T10:00:00.000Z", "message": ["content": "Go"], "parent_tool_use_id": nil],
+      ["type": "assistant", "timestamp": "2026-11-20T10:00:02.000Z", "message": ["id": "m", "model": "x", "content": [["type": "tool_use", "id": "t1", "name": "Bash", "input": ["command": "sleep 600"]]]], "parent_tool_use_id": nil]
+    ])
+
+    let again: JSONValue = ["type": "user", "isReplay": true, "message": ["content": "Again"], "parent_tool_use_id": nil]
+    transcript.endTurn()
+    transcript.apply(try Message.decode(again, from: try again.encoded()))
+
+    #expect(transcript.turns.map(\.status) == [.ended, .running])
+    #expect(transcript.turns.map { $0.prompt?.text } == ["Go", "Again"])
+    #expect(transcript.turns[0].items.map(\.content) == [.toolCall("t1")])
+    #expect(transcript.toolCall("t1")?.status == .running)
   }
 }
