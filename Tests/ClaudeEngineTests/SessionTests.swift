@@ -41,7 +41,7 @@ struct SessionTests {
     let session = try makeSession()
     var events = session.events.makeAsyncIterator()
     try await session.start()
-    let uuid = try await session.send("hello")
+    let uuid = try await session.send("hello", uuid: "aaaaaaaa-0000-0000-0000-000000000001")
     var seen: [String] = []
 
     let result = await waitFor(&events) { event -> String? in
@@ -59,7 +59,7 @@ struct SessionTests {
       return resultText(event)
     }
 
-    #expect(UUID(uuidString: uuid) != nil)
+    #expect(uuid == "aaaaaaaa-0000-0000-0000-000000000001")
     #expect(result == "echo: hello")
     #expect(seen == ["init", "delta", "assistant"])
     #expect(await session.systemInit?.sessionId == "11111111-2222-3333-4444-555555555555")

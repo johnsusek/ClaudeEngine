@@ -118,8 +118,8 @@ public final class LiveSession {
   }
 
   @discardableResult
-  public func send(_ text: String) async throws -> String {
-    try await engine.send(text)
+  public func send(_ text: String, uuid: String = UUID().uuidString.lowercased()) async throws -> String {
+    try await engine.send(text, uuid: uuid)
   }
 
   @discardableResult

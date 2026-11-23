@@ -122,17 +122,17 @@ public actor ClaudeSession {
   }
 
   /// Queues a user message and returns its uuid. Messages sent mid-turn run after it.
+  /// The CLI's echo of the message, with `replayUserMessages`, carries the same uuid.
   @discardableResult
-  public func send(_ blocks: [InputBlock]) throws -> String {
+  public func send(_ blocks: [InputBlock], uuid: String = UUID().uuidString.lowercased()) throws -> String {
     guard let transport else { throw EngineError.notRunning }
-    let uuid = UUID().uuidString.lowercased()
     try transport.send(["type": "user", "uuid": .string(uuid), "parent_tool_use_id": nil, "message": ["role": "user", "content": .array(blocks.map(\.json))]])
     return uuid
   }
 
   @discardableResult
-  public func send(_ text: String) throws -> String {
-    try send([.text(text)])
+  public func send(_ text: String, uuid: String = UUID().uuidString.lowercased()) throws -> String {
+    try send([.text(text)], uuid: uuid)
   }
 
   /// Stops the running turn. `cancelQueued` also drops queued messages.
