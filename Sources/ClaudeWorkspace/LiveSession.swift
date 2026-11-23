@@ -8,6 +8,8 @@ public final class LiveSession {
   @ObservationIgnored public private(set) weak var session: Session?
   public private(set) var state = SessionState.idle
   public private(set) var taskList = TaskList()
+  /// The reply being written. Its blocks follow the session's `transcript` with no overlap.
+  public private(set) var streaming = StreamingMessage()
   public private(set) var initializeInfo: InitializeInfo?
   /// Permission prompts waiting on `respond`, oldest first.
   public private(set) var pendingPermissions: [PermissionRequest] = []
@@ -81,8 +83,15 @@ public final class LiveSession {
   private func handle(_ event: SessionEvent) {
     switch event {
     case .message(let message):
+      // Both reducers change in one main-actor step, so an observer never sees a block in both or in neither.
+      if case .streamEvent = message.kind {
+        streaming.apply(message)
+        return
+      }
+
       session?.transcript.apply(message)
       taskList.apply(message)
+      streaming.apply(message)
     case .stateChanged(let state):
       self.state = state
     case .requestWithdrawn(let requestId):

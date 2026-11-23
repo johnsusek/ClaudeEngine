@@ -133,6 +133,23 @@ struct WorkspaceTests {
     await live.close()
   }
 
+  @Test func streamingHoldsTheReplyUntilTheTranscriptHasIt() async throws {
+    defer { try? FileManager.default.removeItem(at: root) }
+    let workspace = try makeWorkspace()
+    let session = try await workspace.start(in: FileManager.default.temporaryDirectory)
+    let live = try #require(session.live)
+
+    try await live.send("stream")
+    try await until { live.streaming.blocks == [.text("par")] }
+    #expect(session.transcript.messages.allSatisfy { if case .assistant = $0.kind { false } else { true } })
+
+    try await until { session.transcript.turns.first?.status == .completed }
+    #expect(live.streaming.blocks.isEmpty)
+    #expect(session.transcript.markdown().contains("partial"))
+
+    await live.close()
+  }
+
   @Test func permissionPromptWaitsForResponse() async throws {
     defer { try? FileManager.default.removeItem(at: root) }
     try FileManager.default.createDirectory(at: projectsDirectory, withIntermediateDirectories: true)

@@ -102,6 +102,21 @@ def prompt(text):
   elif text == "linger":
     lingering.append(True)
     result("linger")
+  elif text == "stream":
+    def stream(event):
+      emit({"type": "stream_event", "event": event, "parent_tool_use_id": None, "session_id": session})
+
+    def finish():
+      stream({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "tial"}})
+      assistant([{"type": "text", "text": "partial"}])
+      stream({"type": "content_block_stop", "index": 0})
+      stream({"type": "message_stop"})
+      result("partial")
+
+    stream({"type": "message_start", "message": {"id": "msg_1", "model": "claude-test"}})
+    stream({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}})
+    stream({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "par"}})
+    threading.Timer(0.3, finish).start()
   elif text == "odd":
     emit({"type": "brand_new_type", "value": 1})
     emit({"type": "assistant", "message": "not an object"})
