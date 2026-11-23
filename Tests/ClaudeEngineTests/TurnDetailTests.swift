@@ -53,4 +53,40 @@ struct TurnDetailTests {
     transcript.endTurn()
     #expect(transcript.turns.first?.duration == .milliseconds(112_500))
   }
+
+  @Test func editAndWriteCountLines() throws {
+    func call(_ id: String, _ name: String) -> JSONValue {
+      ["type": "assistant", "message": ["id": "m", "model": "x", "content": [["type": "tool_use", "id": .string(id), "name": .string(name), "input": ["file_path": "/tmp/a.txt"]]]], "parent_tool_use_id": nil]
+    }
+
+    func result(_ id: String, _ output: JSONValue, isError: Bool = false) -> JSONValue {
+      ["type": "user", "message": ["content": [["type": "tool_result", "tool_use_id": .string(id), "content": "done", "is_error": .bool(isError)]]], "parent_tool_use_id": nil, "tool_use_result": output]
+    }
+
+    let patch: JSONValue = [
+      ["oldStart": 1, "oldLines": 3, "newStart": 1, "newLines": 4, "lines": [" one", "-two", "+2", "+2.5", " three"]],
+      ["oldStart": 9, "oldLines": 2, "newStart": 10, "newLines": 1, "lines": ["-nine", " ten", "\\ No newline at end of file"]]
+    ]
+    let transcript = try transcript([
+      call("edit", "Edit"), result("edit", ["filePath": "/tmp/a.txt", "oldString": "two", "newString": "2", "structuredPatch": patch]),
+      call("create", "Write"), result("create", ["type": "create", "filePath": "/tmp/a.txt", "content": "one\ntwo\nthree\n", "structuredPatch": []]),
+      call("ragged", "Write"), result("ragged", ["type": "create", "filePath": "/tmp/a.txt", "content": "one\r\ntwo", "structuredPatch": []]),
+      call("empty", "Write"), result("empty", ["type": "create", "filePath": "/tmp/a.txt", "content": "", "structuredPatch": []]),
+      call("update", "Write"), result("update", ["type": "update", "filePath": "/tmp/a.txt", "content": "a\nb\n", "structuredPatch": [["lines": ["-a", "+b"]]]]),
+      call("failed", "Edit"), result("failed", "String to replace not found", isError: true),
+      call("read", "Read"), result("read", ["type": "text", "file": ["content": "one\ntwo"]])
+    ])
+
+    #expect(transcript.toolCall("edit")?.lineDelta == LineDelta(output: ["structuredPatch": [["lines": ["+a", "+b", "-c", "-d"]]]]))
+    #expect(transcript.toolCall("edit")?.lineDelta?.added == 2)
+    #expect(transcript.toolCall("edit")?.lineDelta?.removed == 2)
+    #expect(transcript.toolCall("create")?.lineDelta?.added == 3)
+    #expect(transcript.toolCall("create")?.lineDelta?.removed == 0)
+    #expect(transcript.toolCall("ragged")?.lineDelta?.added == 2)
+    #expect(transcript.toolCall("empty")?.lineDelta?.added == 0)
+    #expect(transcript.toolCall("update")?.lineDelta?.added == 1)
+    #expect(transcript.toolCall("update")?.lineDelta?.removed == 1)
+    #expect(transcript.toolCall("failed")?.lineDelta == nil)
+    #expect(transcript.toolCall("read")?.lineDelta == nil)
+  }
 }

@@ -1,5 +1,26 @@
 import Foundation
 
+/// The lines a file tool added and removed.
+public struct LineDelta: Sendable, Hashable {
+  public let added: Int
+  public let removed: Int
+
+  /// Counts the `+` and `-` lines of a tool output's `structuredPatch`, which Edit and Write send.
+  /// A created file has an empty patch, so its content's lines count as added. Nil for output with no patch.
+  init?(output: JSONValue?) {
+    guard let hunks = output?["structuredPatch"]?.array else { return nil }
+    let lines = hunks.flatMap { $0["lines"]?.array ?? [] }.compactMap(\.string)
+    var added = lines.count { $0.hasPrefix("+") }
+
+    if hunks.isEmpty, output?["type"]?.string == "create", let content = output?["content"]?.string, !content.isEmpty {
+      added = content.utf8.count { $0 == UInt8(ascii: "\n") } + (content.hasSuffix("\n") ? 0 : 1)
+    }
+
+    self.added = added
+    removed = lines.count { $0.hasPrefix("-") }
+  }
+}
+
 /// A tool_use block paired with its tool_result.
 public struct ToolCall: Sendable, Identifiable {
   public enum Status: String, Sendable {
@@ -15,6 +36,8 @@ public struct ToolCall: Sendable, Identifiable {
   public internal(set) var isError = false
   /// The tool's structured output (`tool_use_result`), when it sends one.
   public internal(set) var output: JSONValue?
+  /// Lines added and removed, once an Edit or Write has succeeded.
+  public internal(set) var lineDelta: LineDelta?
   /// The date on the frame that made the call.
   public internal(set) var startedAt: Date?
   /// The date on the frame that carried the result.
@@ -163,6 +186,7 @@ public struct Transcript: Sendable {
           toolCalls[index].result = content
           toolCalls[index].isError = isError
           toolCalls[index].output = user.toolUseResult
+          toolCalls[index].lineDelta = isError ? nil : LineDelta(output: user.toolUseResult)
           toolCalls[index].endedAt = message.timestamp
         }
 
