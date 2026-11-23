@@ -2,7 +2,7 @@ import ClaudeEngine
 import Foundation
 
 /// Every project and session the CLI has on disk, plus what only this app knows about them:
-/// subsession links, titles set here and the archived flag, kept in `records.json`.
+/// subsession links, titles set here, the archived flag and each session's settings, kept in `records.json`.
 @MainActor @Observable
 public final class Workspace {
   /// Most recently active first.
@@ -21,6 +21,7 @@ public final class Workspace {
     var parentId: String?
     var title: String?
     var isArchived = false
+    var settings: SessionSettings?
   }
 
   /// `projectsDirectory` defaults to `$CLAUDE_CONFIG_DIR/projects`, or `~/.claude/projects`.
@@ -59,23 +60,19 @@ public final class Workspace {
     rebuild()
   }
 
-  /// Starts a new session in `directory`, as a subsession of `parent` when given.
-  public func start(in directory: URL, parent: Session? = nil, configure: (inout SessionOptions) -> Void = { _ in }) async throws -> Session {
-    var options = SessionOptions(workingDirectory: directory)
-    options.installation = installation
-    options.replayUserMessages = true
-    configure(&options)
-    let id = UUID().uuidString.lowercased()
-    options.sessionId = id
-
-    let session = Session(id: id, workingDirectory: directory, updatedAt: .now)
+  /// Starts a new session in `directory`, as a subsession of `parent` when given, with `settings` as its first picks.
+  public func start(in directory: URL, parent: Session? = nil, settings: SessionSettings = SessionSettings(), configure: (inout SessionOptions) -> Void = { _ in }) async throws -> Session {
+    let session = Session(id: UUID().uuidString.lowercased(), workingDirectory: directory, updatedAt: .now)
     session.createdAt = .now
-    session.live = LiveSession(options: options, session: session)
+    session.settings = settings
+    var options = launchOptions(for: session, configure)
+    options.sessionId = session.id
+    session.live = makeLive(options, session)
     session.historyLoaded = true
     sessionsById[session.id] = session
 
-    if let parent {
-      records[session.id, default: Record()].parentId = parent.id
+    if parent != nil || settings != SessionSettings() {
+      records[session.id] = Record(parentId: parent?.id, settings: settings)
       try save()
     }
 
@@ -106,13 +103,10 @@ public final class Workspace {
     if let live = session.live, live.isRunning { return live }
     try await loadHistory(session)
 
-    var options = SessionOptions(workingDirectory: session.workingDirectory)
+    var options = launchOptions(for: session, configure)
     options.resume = session.id
-    options.installation = installation
-    options.replayUserMessages = true
-    configure(&options)
 
-    let live = LiveSession(options: options, session: session)
+    let live = makeLive(options, session)
     session.live = live
     try await live.start()
     return live
@@ -138,6 +132,28 @@ public final class Workspace {
     try save()
   }
 
+  /// `--resume` restores none of the session's settings, so every launch passes them again.
+  /// Fast mode has no flag; `LiveSession.start` turns it on.
+  private func launchOptions(for session: Session, _ configure: (inout SessionOptions) -> Void) -> SessionOptions {
+    var options = SessionOptions(workingDirectory: session.workingDirectory)
+    options.installation = installation
+    options.replayUserMessages = true
+    options.model = session.settings.model
+    options.effort = session.settings.effort
+    options.permissionMode = session.settings.permissionMode
+    configure(&options)
+    return options
+  }
+
+  private func makeLive(_ options: SessionOptions, _ session: Session) -> LiveSession {
+    LiveSession(options: options, session: session) { [weak self] session in
+      guard let self else { return }
+
+      records[session.id, default: Record()].settings = session.settings
+      try save()
+    }
+  }
+
   private func forget(_ session: Session) throws {
     sessionsById[session.id] = nil
     rebuild()
@@ -153,6 +169,7 @@ public final class Workspace {
       let record = records[session.id]
       session.appTitle = record?.title
       session.isArchived = record?.isArchived ?? false
+      session.settings = record?.settings ?? SessionSettings()
       session.parent = record?.parentId.flatMap { sessionsById[$0] }
       let worktree = Self.worktree(of: session.workingDirectory)
       session.worktree = worktree?.name

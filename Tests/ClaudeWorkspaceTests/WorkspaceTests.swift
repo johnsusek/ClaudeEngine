@@ -275,6 +275,66 @@ struct WorkspaceTests {
     await live.close()
   }
 
+  @Test func settingsAreSavedAndPassedOnEveryLaunch() async throws {
+    defer { try? FileManager.default.removeItem(at: root) }
+    let repo = root.appending(path: "repo")
+    try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+
+    let workspace = try makeWorkspace()
+    let picks = SessionSettings(model: "small", effort: "high", permissionMode: .plan, fastMode: true)
+    let session = try await workspace.start(in: repo, settings: picks)
+    let live = try #require(session.live)
+
+    // The fake CLI takes the model, effort and mode from its launch flags; fast mode is applied after `initialize`.
+    #expect(live.model == "claude-small")
+    #expect(live.effort == "high")
+    #expect(live.permissionMode == .plan)
+    #expect(live.fastMode)
+    #expect(try await live.engine.settings()["effective"]?["fastMode"] == true)
+    #expect(session.settings == picks)
+
+    try await live.setEffort("low")
+    try await live.send("permission")
+    try await until { !live.pendingPermissions.isEmpty }
+    let request = try #require(live.pendingPermissions.first)
+    live.respond(to: request, with: .allow(updatedPermissions: request.suggestions))
+    try await until { session.transcript.turns.first?.status == .completed }
+    await live.close()
+    try await until { !live.isRunning }
+
+    // A new workspace reads the picks back from records.json and a resume launches with them.
+    try writeTranscript(session.id, folder: "-repo", lines: [message(cwd: repo.path)], age: 0)
+    let fresh = try makeWorkspace()
+    try await fresh.reload()
+    let reloaded = try #require(fresh.session(session.id))
+    let saved = SessionSettings(model: "small", effort: "low", permissionMode: .acceptEdits, fastMode: true)
+
+    #expect(reloaded.settings == saved)
+
+    let resumed = try await fresh.open(reloaded)
+
+    #expect(resumed.model == "claude-small")
+    #expect(resumed.effort == "low")
+    #expect(resumed.permissionMode == .acceptEdits)
+    #expect(resumed.fastMode)
+    #expect(reloaded.settings == saved)
+
+    await resumed.close()
+  }
+
+  @Test func blankSessionWithoutPicksLeavesNoRecord() async throws {
+    defer { try? FileManager.default.removeItem(at: root) }
+    let workspace = try makeWorkspace()
+    let session = try await workspace.start(in: FileManager.default.temporaryDirectory)
+
+    #expect(!FileManager.default.fileExists(atPath: workspace.recordsURL.path))
+    try await session.live?.setPermissionMode(.acceptEdits)
+    #expect(try String(contentsOf: workspace.recordsURL, encoding: .utf8).contains("acceptEdits"))
+
+    try await workspace.close(session)
+    #expect(!(try String(contentsOf: workspace.recordsURL, encoding: .utf8).contains(session.id)))
+  }
+
   @Test func contextUsageIsReadAtLaunchAndAfterEachTurn() async throws {
     defer { try? FileManager.default.removeItem(at: root) }
     let workspace = try makeWorkspace()

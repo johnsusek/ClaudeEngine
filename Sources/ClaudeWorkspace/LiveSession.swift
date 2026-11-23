@@ -39,12 +39,15 @@ public final class LiveSession {
 
   @ObservationIgnored private var answers: [String: CheckedContinuation<PermissionDecision, Never>] = [:]
   @ObservationIgnored private var eventLoop: Task<Void, Never>?
+  /// Writes the session's settings to the workspace's records.
+  @ObservationIgnored private let saveSettings: @MainActor (Session) throws -> Void
   /// Counts `get_settings` reads, so a reply that a newer read has overtaken is dropped.
   @ObservationIgnored private var appliedReads = 0
   @ObservationIgnored private var usageReads = 0
 
-  init(options: SessionOptions, session: Session) {
+  init(options: SessionOptions, session: Session, saveSettings: @escaping @MainActor (Session) throws -> Void) {
     self.session = session
+    self.saveSettings = saveSettings
     // A resumed session's history already holds its task calls.
     taskList = TaskList(session.transcript)
     let owner = Owner()
@@ -63,6 +66,17 @@ public final class LiveSession {
     initializeInfo = info
     permissionMode = info.currentPermissionMode
     fastMode = (info.fastModeState ?? "off") != "off"
+
+    // The CLI has no launch flag for fast mode, so a session that had it on gets it back here.
+    if session?.settings.fastMode == true, !fastMode {
+      do {
+        try await engine.setFastMode(true)
+        fastMode = true
+      } catch {
+        issues.append("Could not turn fast mode back on: \(error.localizedDescription)")
+      }
+    }
+
     await readApplied()
     Task { await readContextUsage() }
   }
@@ -70,28 +84,37 @@ public final class LiveSession {
   /// `value` is one of `initializeInfo.models`. It applies from the next request, also mid-turn.
   public func setModel(_ value: String) async throws {
     try await engine.setModel(value)
-    session?.settings.model = value
     await readApplied()
     await readContextUsage()
+    try record { $0.model = value }
   }
 
   /// A level from `modelInfo.supportedEffortLevels`.
   public func setEffort(_ level: String) async throws {
     try await engine.setEffort(level)
-    session?.settings.effort = level
     await readApplied()
+    try record { $0.effort = level }
   }
 
   /// The CLI refuses `bypassPermissions` unless it was launched with `--dangerously-skip-permissions`.
   public func setPermissionMode(_ mode: PermissionMode) async throws {
     try await engine.setPermissionMode(mode)
-    follow(mode)
+    permissionMode = mode
+    try record { $0.permissionMode = mode }
   }
 
   public func setFastMode(_ enabled: Bool) async throws {
     try await engine.setFastMode(enabled)
     fastMode = enabled
-    session?.settings.fastMode = enabled
+    try record { $0.fastMode = enabled }
+  }
+
+  /// Changes the session's saved settings, which the next launch of this conversation starts with.
+  private func record(_ change: (inout SessionSettings) -> Void) throws {
+    guard let session else { return }
+
+    change(&session.settings)
+    try saveSettings(session)
   }
 
   @discardableResult
@@ -168,7 +191,12 @@ public final class LiveSession {
     guard mode != permissionMode else { return }
 
     permissionMode = mode
-    session?.settings.permissionMode = mode
+
+    do {
+      try record { $0.permissionMode = mode }
+    } catch {
+      issues.append("Could not save the session's permission mode: \(error.localizedDescription)")
+    }
   }
 
   private func handle(_ event: SessionEvent) {
