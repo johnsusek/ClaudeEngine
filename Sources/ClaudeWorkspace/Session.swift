@@ -1,6 +1,23 @@
 import ClaudeEngine
 import Foundation
 
+/// What was picked for a session. A nil field leaves the CLI's default in force.
+public struct SessionSettings: Codable, Sendable, Hashable {
+  /// A `value` from `InitializeInfo.models`, such as `opus`.
+  public var model: String?
+  /// low, medium, high, xhigh or max.
+  public var effort: String?
+  public var permissionMode: PermissionMode?
+  public var fastMode: Bool?
+
+  public init(model: String? = nil, effort: String? = nil, permissionMode: PermissionMode? = nil, fastMode: Bool? = nil) {
+    self.model = model
+    self.effort = effort
+    self.permissionMode = permissionMode
+    self.fastMode = fastMode
+  }
+}
+
 /// One Claude conversation, on disk as `<id>.jsonl`, whether or not a process is attached to it.
 @MainActor @Observable
 public final class Session: Identifiable {
@@ -23,6 +40,8 @@ public final class Session: Identifiable {
   /// The title set through `Workspace.rename`, which wins over the CLI's.
   public internal(set) var appTitle: String?
   public internal(set) var isArchived = false
+  /// The model, effort, permission mode and fast mode picked through `LiveSession`, and the mode the CLI itself moved to.
+  public internal(set) var settings = SessionSettings()
   /// The session that started this one as a subsession.
   @ObservationIgnored public internal(set) weak var parent: Session?
   public internal(set) var children: [Session] = []

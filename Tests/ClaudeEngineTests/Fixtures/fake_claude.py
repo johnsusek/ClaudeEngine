@@ -6,6 +6,17 @@ lock = threading.Lock()
 session = "11111111-2222-3333-4444-555555555555"
 pending_permission = {}
 lingering = []
+models = {"default": "claude-test", "small": "claude-small", "opus": "claude-opus"}
+
+def flag(name, default):
+  return sys.argv[sys.argv.index(name) + 1] if name in sys.argv else default
+
+# What the session runs with: launch flags first, then whatever the control requests change.
+state = {"model": models.get(flag("--model", "default"), flag("--model", "default")), "effort": flag("--effort", "medium"), "mode": flag("--permission-mode", "default"), "fastMode": False}
+
+def set_mode(mode):
+  state["mode"] = mode
+  emit({"type": "system", "subtype": "status", "status": None, "permissionMode": mode, "session_id": session})
 
 def emit(frame):
   with lock:
@@ -22,7 +33,7 @@ def result(text):
   emit({"type": "result", "subtype": "success", "is_error": False, "duration_ms": 5, "duration_api_ms": 4, "num_turns": 1, "result": text, "stop_reason": "end_turn", "session_id": session, "total_cost_usd": 0.01, "usage": {"input_tokens": 3, "output_tokens": 2}})
 
 def system_init():
-  emit({"type": "system", "subtype": "init", "cwd": "/tmp", "session_id": session, "model": "claude-test", "permissionMode": "default", "tools": ["Bash"], "mcp_servers": [], "slash_commands": ["compact"], "output_style": "default", "apiKeySource": "none", "claude_code_version": "9.9.9", "skills": [], "plugins": []})
+  emit({"type": "system", "subtype": "init", "cwd": "/tmp", "session_id": session, "model": state["model"], "permissionMode": state["mode"], "tools": ["Bash"], "mcp_servers": [], "slash_commands": ["compact"], "output_style": "default", "apiKeySource": "none", "claude_code_version": "9.9.9", "skills": [], "plugins": []})
 
 def assistant(blocks):
   emit({"type": "assistant", "message": {"id": "msg_1", "model": "claude-test", "role": "assistant", "content": blocks, "stop_reason": None, "usage": {"input_tokens": 1, "output_tokens": 1}}, "parent_tool_use_id": None, "session_id": session, "uuid": "a-1"})
@@ -31,7 +42,7 @@ def control(request_id, request):
   subtype = request.get("subtype")
 
   if subtype == "initialize":
-    success(request_id, {"commands": [{"name": "compact", "description": "Compact", "argumentHint": ""}], "agents": [], "models": [{"value": "default", "displayName": "Default", "description": "Default model"}], "account": {"email": "test@example.com", "subscriptionType": "max"}, "output_style": "default", "available_output_styles": ["default"], "claude_code_version": "9.9.9"})
+    success(request_id, {"commands": [{"name": "compact", "description": "Compact", "argumentHint": ""}], "agents": [], "models": [{"value": "default", "displayName": "Default", "description": "Default model", "resolvedModel": "claude-test", "supportedEffortLevels": ["low", "medium", "high"], "supportsFastMode": True, "supportsAutoMode": True}, {"value": "small", "displayName": "Small", "description": "Small model", "resolvedModel": "claude-small"}], "account": {"email": "test@example.com", "subscriptionType": "max"}, "output_style": "default", "available_output_styles": ["default"], "claude_code_version": "9.9.9", "current_permission_mode": state["mode"], "fast_mode_state": "off", "fast_mode_disabled_reason": "sdk_opt_in_required"})
   elif subtype == "get_context_usage":
     # Answered late so a request sent after it is answered first.
     threading.Timer(0.3, success, [request_id, {"categories": [{"id": "messages", "name": "Messages", "tokens": 120, "color": "x", "kind": "used"}], "totalTokens": 120, "maxTokens": 200000, "rawMaxTokens": 200000, "percentage": 0.06, "model": "claude-test", "gridRows": []}]).start()
@@ -61,8 +72,24 @@ def control(request_id, request):
   elif subtype in ("stop_task", "update_settings"):
     success(request_id, {"echo": request})
   elif subtype == "get_settings":
-    success(request_id, {"effective": {"fastMode": True}, "sources": [], "applied": {"effort": "low"}})
-  elif subtype in ("set_model", "set_permission_mode", "set_max_thinking_tokens", "apply_flag_settings", "mcp_toggle", "mcp_reconnect"):
+    success(request_id, {"effective": {"fastMode": state["fastMode"], "effortLevel": state["effort"]}, "sources": [], "applied": {"model": state["model"], "effort": state["effort"]}})
+  elif subtype == "set_model":
+    name = request.get("model") or "default"
+    if name == "ghost":
+      return error(request_id, "Unknown model: ghost")
+    state["model"] = models.get(name, name)
+    success(request_id, {"model": state["model"], "echo": request})
+  elif subtype == "set_permission_mode":
+    if request["mode"] == "bypassPermissions":
+      return error(request_id, "Cannot set permission mode to bypassPermissions because the session was not launched with --dangerously-skip-permissions")
+    success(request_id, {"mode": request["mode"], "echo": request})
+    set_mode(request["mode"])
+  elif subtype == "apply_flag_settings":
+    settings = request["settings"]
+    state["effort"] = settings.get("effortLevel", state["effort"])
+    state["fastMode"] = settings.get("fastMode", state["fastMode"])
+    success(request_id, {"echo": request})
+  elif subtype in ("set_max_thinking_tokens", "mcp_toggle", "mcp_reconnect"):
     success(request_id, {"echo": request})
   elif subtype == "slow":
     pass
@@ -140,6 +167,10 @@ for line in sys.stdin:
   elif kind == "control_response":
     response = frame["response"]
     if response.get("request_id") in pending_permission:
+      # An allow can carry a mode change, as an approved plan or "allow all edits this session" does.
+      for update in (response.get("response") or {}).get("updatedPermissions") or []:
+        if update.get("type") == "setMode":
+          set_mode(update["mode"])
       emit({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": json.dumps(response), "is_error": False}]}, "parent_tool_use_id": None, "session_id": session})
       result("permission answered")
     else:

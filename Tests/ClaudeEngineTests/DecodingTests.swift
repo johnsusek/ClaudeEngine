@@ -44,6 +44,9 @@ struct DecodingTests {
         if case .contentBlockDelta(_, .text(let text)) = stream.event { deltas += text }
       case .taskSummary(let detail):
         kinds.append("summary:\(detail ?? "none")")
+      case .status(let status):
+        kinds.append("status:\(status.status ?? "none")")
+        #expect(status.permissionMode == nil)
       case .system(let subtype):
         kinds.append("system:\(subtype)")
       case .unknown(let type):
@@ -56,6 +59,7 @@ struct DecodingTests {
     #expect(kinds.contains("user"))
     #expect(kinds.contains("result"))
     #expect(kinds.contains("unknown:rate_limit_event"))
+    #expect(kinds.filter { $0.hasPrefix("status:") } == ["status:requesting", "status:requesting"])
     #expect(kinds.filter { $0.hasPrefix("summary:") } == ["summary:Creating empty probe.txt in working directory", "summary:none"])
     #expect(deltas.contains("probe.txt"))
   }

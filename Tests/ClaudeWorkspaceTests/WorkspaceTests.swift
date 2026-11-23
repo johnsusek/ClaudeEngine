@@ -234,6 +234,72 @@ struct WorkspaceTests {
     await live.close()
   }
 
+  @Test func settingsAreKnownBeforeTheFirstTurnAndFollowPicks() async throws {
+    defer { try? FileManager.default.removeItem(at: root) }
+    let workspace = try makeWorkspace()
+    let session = try await workspace.start(in: FileManager.default.temporaryDirectory)
+    let live = try #require(session.live)
+
+    #expect(live.model == "claude-test")
+    #expect(live.modelInfo?.value == "default")
+    #expect(live.effort == "medium")
+    #expect(live.permissionMode == .default)
+    #expect(!live.fastMode)
+    #expect(session.settings == SessionSettings())
+
+    try await live.setModel("small")
+    try await live.setEffort("high")
+    try await live.setPermissionMode(.plan)
+    try await live.setFastMode(true)
+
+    #expect(live.model == "claude-small")
+    #expect(live.modelInfo?.displayName == "Small")
+    #expect(live.effort == "high")
+    #expect(live.permissionMode == .plan)
+    #expect(live.fastMode)
+    #expect(session.settings == SessionSettings(model: "small", effort: "high", permissionMode: .plan, fastMode: true))
+
+    // A refused pick throws and leaves the value where it was.
+    await #expect(throws: EngineError.self) { try await live.setPermissionMode(.bypassPermissions) }
+    await #expect(throws: EngineError.self) { try await live.setModel("ghost") }
+    #expect(live.permissionMode == .plan)
+    #expect(live.model == "claude-small")
+    #expect(session.settings.model == "small")
+
+    // The first turn's init frame agrees with what was read before it.
+    try await live.send("hello")
+    try await until { session.transcript.turns.first?.status == .completed }
+    #expect(live.model == "claude-small")
+    #expect(live.permissionMode == .plan)
+
+    await live.close()
+  }
+
+  @Test func permissionModeFollowsTheCLI() async throws {
+    defer { try? FileManager.default.removeItem(at: root) }
+    let workspace = try makeWorkspace()
+    let session = try await workspace.start(in: FileManager.default.temporaryDirectory)
+    let live = try #require(session.live)
+
+    try await live.send("permission")
+    try await until { !live.pendingPermissions.isEmpty }
+    let request = try #require(live.pendingPermissions.first)
+
+    // Allowing with the CLI's suggestions is "allow all edits this session": the CLI moves to acceptEdits itself.
+    live.respond(to: request, with: .allow(updatedPermissions: request.suggestions))
+    try await until { live.permissionMode == .acceptEdits }
+    #expect(session.settings.permissionMode == .acceptEdits)
+
+    try await until { session.transcript.turns.first?.status == .completed }
+    try await live.send("plan")
+    try await until { !live.pendingPermissions.isEmpty }
+    live.respond(to: try #require(live.pendingPermissions.first), with: .approvePlan(continuingIn: .default))
+    try await until { live.permissionMode == .default }
+    #expect(session.settings.permissionMode == .default)
+
+    await live.close()
+  }
+
   @Test func permissionPromptWaitsForResponse() async throws {
     defer { try? FileManager.default.removeItem(at: root) }
     try FileManager.default.createDirectory(at: projectsDirectory, withIntermediateDirectories: true)

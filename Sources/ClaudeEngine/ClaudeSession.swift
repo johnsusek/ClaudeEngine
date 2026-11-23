@@ -185,6 +185,12 @@ public actor ClaudeSession {
     try await request("get_settings")
   }
 
+  /// The model and effort the next request will use. The CLI reports them nowhere else before the first turn.
+  public func appliedSettings() async throws -> AppliedSettings {
+    let payload = try await request("get_settings")
+    return try decode(AppliedSettings.self, from: payload["applied"] ?? [:], subtype: "get_settings")
+  }
+
   /// Summarizes the conversation to free context. Progress arrives as `system/compact_boundary`.
   @discardableResult
   public func compact(instructions: String? = nil) throws -> String {

@@ -8,6 +8,8 @@ public struct Message: Sendable {
     /// `system/task_summary`: the CLI's one line on what it is doing now, nil when it goes idle.
     /// The CLI sends these only to hosts it writes summaries for, which it decides from `CLAUDE_CODE_ENTRYPOINT`.
     case taskSummary(String?)
+    /// `system/status`: what the CLI is doing between frames, and the permission mode whenever it changes.
+    case status(SystemStatus)
     case system(subtype: String)
     case assistant(AssistantMessage)
     case user(UserMessage)
@@ -44,6 +46,8 @@ public struct Message: Sendable {
       kind = .systemInit(try decoder.decode(SystemInit.self, from: data))
     case "system" where raw["subtype"]?.string == "task_summary":
       kind = .taskSummary(raw["detail"]?.string)
+    case "system" where raw["subtype"]?.string == "status":
+      kind = .status(try decoder.decode(SystemStatus.self, from: data))
     case "system":
       kind = .system(subtype: raw["subtype"]?.string ?? "")
     case "assistant":
@@ -91,6 +95,14 @@ public struct SystemInit: Sendable, Decodable {
     case outputStyle = "output_style"
     case claudeCodeVersion = "claude_code_version"
   }
+}
+
+/// `system/status`. The CLI sends one with `permissionMode` after every mode change, whether a
+/// `set_permission_mode` request, an approved plan or an allowed "accept edits for this session" made it.
+public struct SystemStatus: Sendable, Decodable, Hashable {
+  /// `requesting` or `compacting`; nil on a frame that only reports the mode.
+  public let status: String?
+  public let permissionMode: PermissionMode?
 }
 
 public struct Usage: Sendable, Decodable, Hashable {

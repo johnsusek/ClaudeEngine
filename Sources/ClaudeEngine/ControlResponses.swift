@@ -41,13 +41,27 @@ public struct InitializeInfo: Sendable, Decodable {
   public let outputStyle: String
   public let availableOutputStyles: [String]
   public let claudeCodeVersion: String?
+  /// The mode the session launched in. Later changes arrive as `system/status` frames.
+  public let currentPermissionMode: PermissionMode?
+  /// off, on or cooldown. A stream-json session starts off until `setFastMode(true)` opts in.
+  public let fastModeState: String?
 
   private enum CodingKeys: String, CodingKey {
     case commands, agents, models, account
     case outputStyle = "output_style"
     case availableOutputStyles = "available_output_styles"
     case claudeCodeVersion = "claude_code_version"
+    case currentPermissionMode = "current_permission_mode"
+    case fastModeState = "fast_mode_state"
   }
+}
+
+/// The `applied` part of the `get_settings` reply: what the next request will run with.
+public struct AppliedSettings: Sendable, Decodable, Hashable {
+  /// The resolved model id, such as `claude-opus-5-5`.
+  public let model: String?
+  /// low, medium, high, xhigh or max. Nil for a model without effort levels.
+  public let effort: String?
 }
 
 public struct ContextUsage: Sendable, Decodable {

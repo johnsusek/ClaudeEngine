@@ -13,6 +13,14 @@ public final class LiveSession {
   public private(set) var initializeInfo: InitializeInfo?
   /// The CLI's own line on what it is doing now, from `system/task_summary`. Nil between turns, and for a host the CLI sends no summaries.
   public private(set) var activity: String?
+  /// The model the next request will use, as the CLI resolves it, such as `claude-opus-5-5`.
+  public private(set) var model: String?
+  /// low, medium, high, xhigh or max. Nil for a model without effort levels.
+  public private(set) var effort: String?
+  /// Follows the CLI, which changes the mode itself when a plan is approved or an answer allows edits for the session.
+  public private(set) var permissionMode: PermissionMode?
+  /// Whether the session asks for fast output. The CLI honors it when the model and the account allow.
+  public private(set) var fastMode = false
   /// Permission prompts waiting on `respond`, oldest first.
   public private(set) var pendingPermissions: [PermissionRequest] = []
   /// Protocol errors and requests the engine could not serve.
@@ -21,8 +29,16 @@ public final class LiveSession {
 
   public var isRunning: Bool { exit == nil }
 
+  /// The entry of `initializeInfo.models` in force: the one picked through `setModel` when it resolves to `model`, else the first that does.
+  public var modelInfo: InitializeInfo.Model? {
+    let matches = (initializeInfo?.models ?? []).filter { ($0.resolvedModel ?? $0.value) == model }
+    return matches.first { $0.value == session?.settings.model } ?? matches.first
+  }
+
   @ObservationIgnored private var answers: [String: CheckedContinuation<PermissionDecision, Never>] = [:]
   @ObservationIgnored private var eventLoop: Task<Void, Never>?
+  /// Counts `get_settings` reads, so a reply that a newer read has overtaken is dropped.
+  @ObservationIgnored private var appliedReads = 0
 
   init(options: SessionOptions, session: Session) {
     self.session = session
@@ -40,7 +56,37 @@ public final class LiveSession {
   }
 
   func start() async throws {
-    initializeInfo = try await engine.start()
+    let info = try await engine.start()
+    initializeInfo = info
+    permissionMode = info.currentPermissionMode
+    fastMode = (info.fastModeState ?? "off") != "off"
+    await readApplied()
+  }
+
+  /// `value` is one of `initializeInfo.models`. It applies from the next request, also mid-turn.
+  public func setModel(_ value: String) async throws {
+    try await engine.setModel(value)
+    session?.settings.model = value
+    await readApplied()
+  }
+
+  /// A level from `modelInfo.supportedEffortLevels`.
+  public func setEffort(_ level: String) async throws {
+    try await engine.setEffort(level)
+    session?.settings.effort = level
+    await readApplied()
+  }
+
+  /// The CLI refuses `bypassPermissions` unless it was launched with `--dangerously-skip-permissions`.
+  public func setPermissionMode(_ mode: PermissionMode) async throws {
+    try await engine.setPermissionMode(mode)
+    follow(mode)
+  }
+
+  public func setFastMode(_ enabled: Bool) async throws {
+    try await engine.setFastMode(enabled)
+    fastMode = enabled
+    session?.settings.fastMode = enabled
   }
 
   @discardableResult
@@ -84,6 +130,30 @@ public final class LiveSession {
     pendingPermissions.removeAll { $0.requestId == requestId }
   }
 
+  /// Reads the model and effort in force. `initialize` reports neither, and a change of model can change the effort.
+  private func readApplied() async {
+    appliedReads += 1
+    let read = appliedReads
+
+    do {
+      let applied = try await engine.appliedSettings()
+      guard read == appliedReads else { return }
+
+      model = applied.model
+      effort = applied.effort
+    } catch {
+      if isRunning { issues.append("Could not read the session's model and effort: \(error.localizedDescription)") }
+    }
+  }
+
+  /// Takes a permission mode the CLI reports, which is also the mode a resumed session should come back in.
+  private func follow(_ mode: PermissionMode) {
+    guard mode != permissionMode else { return }
+
+    permissionMode = mode
+    session?.settings.permissionMode = mode
+  }
+
   private func handle(_ event: SessionEvent) {
     switch event {
     case .message(let message):
@@ -98,9 +168,19 @@ public final class LiveSession {
       streaming.apply(message)
 
       switch message.kind {
-      case .taskSummary(let detail): activity = detail
-      case .result where message.raw["parent_tool_use_id"]?.string == nil: activity = nil
-      default: break
+      case .taskSummary(let detail):
+        activity = detail
+      case .status(let status):
+        if let mode = status.permissionMode { follow(mode) }
+      case .systemInit(let info):
+        model = info.model
+        follow(info.permissionMode)
+      case .result where message.raw["parent_tool_use_id"]?.string == nil:
+        activity = nil
+        // A slash command or a fallback can change the model and effort during a turn.
+        Task { await readApplied() }
+      default:
+        break
       }
     case .stateChanged(let state):
       self.state = state
