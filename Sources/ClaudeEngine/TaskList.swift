@@ -27,13 +27,22 @@ public struct TaskList: Sendable {
 
   public init() {}
 
-  /// The list a loaded transcript's task calls leave behind: the main thread's, then each subagent's.
+  /// The list a loaded transcript's task calls leave behind. The main thread's and the subagents' frames are replayed
+  /// in the order of their dates, as a live session saw them; an undated frame keeps its place after the one before it.
   public init(_ transcript: Transcript) {
-    for message in transcript.messages { apply(message) }
+    var dated: [(date: Date, message: Message)] = []
 
-    for task in transcript.tasks {
-      for message in task.messages { apply(message) }
+    for thread in [transcript.messages] + transcript.tasks.map(\.messages) {
+      var last = Date.distantPast
+
+      for message in thread {
+        last = message.timestamp ?? last
+        dated.append((last, message))
+      }
     }
+
+    // The sort is stable, so frames with one date stay in thread order.
+    for entry in dated.sorted(by: { $0.date < $1.date }) { apply(entry.message) }
   }
 
   /// Feeds one message. Returns true when `tasks` changed.

@@ -60,6 +60,35 @@ struct TaskListTests {
     #expect(TaskList(Transcript()).tasks.isEmpty)
   }
 
+  @Test func rebuildFollowsTimeAcrossThreads() throws {
+    func call(_ id: String, _ name: String, _ input: JSONValue, at time: String, parent: JSONValue = nil) -> JSONValue {
+      ["type": "assistant", "timestamp": .string("2026-11-20T10:00:\(time).000Z"), "message": ["id": "m", "model": "x", "content": [["type": "tool_use", "id": .string(id), "name": .string(name), "input": input]]], "parent_tool_use_id": parent]
+    }
+
+    func result(_ id: String, _ output: JSONValue, at time: String, parent: JSONValue = nil) -> JSONValue {
+      ["type": "user", "timestamp": .string("2026-11-20T10:00:\(time).000Z"), "message": ["content": [["type": "tool_result", "tool_use_id": .string(id), "content": "ok"]]], "parent_tool_use_id": parent, "tool_use_result": output]
+    }
+
+    // The subagent marks the task in progress before the main thread completes it, but its frames sit in another thread.
+    let frames = [
+      call("k1", "TaskCreate", ["subject": "A"], at: "01"), result("k1", ["task": ["id": "1", "subject": "A"]], at: "02"),
+      call("agent-1", "Agent", ["description": "Work"], at: "03"),
+      call("k2", "TaskUpdate", ["taskId": "1", "status": "in_progress"], at: "04", parent: "agent-1"), result("k2", ["success": true], at: "05", parent: "agent-1"),
+      call("k3", "TaskUpdate", ["taskId": "1", "status": "completed"], at: "06"), result("k3", ["success": true], at: "07")
+    ]
+    var transcript = Transcript()
+    var live = TaskList()
+
+    for frame in frames {
+      let message = try Message.decode(frame, from: try frame.encoded())
+      transcript.apply(message)
+      live.apply(message)
+    }
+
+    #expect(live.tasks.map(\.status) == [.completed])
+    #expect(TaskList(transcript).tasks == live.tasks)
+  }
+
   @Test func taskToolsOptionSetsEnvironment() {
     var options = SessionOptions(workingDirectory: URL(filePath: "/tmp"))
     #expect(options.environment(searchPath: "/bin")["CLAUDE_CODE_ENABLE_TODO_TOOLS"] == nil)
