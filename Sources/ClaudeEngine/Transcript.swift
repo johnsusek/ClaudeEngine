@@ -47,6 +47,24 @@ public struct ToolCall: Sendable, Identifiable {
   public var duration: Duration? { Duration(from: startedAt, to: endedAt) }
 }
 
+/// One piece of a turn's main-thread content.
+public struct TurnItem: Sendable, Hashable, Identifiable {
+  public enum Content: Sendable, Hashable {
+    /// A text block as the model wrote it, which can be empty or only whitespace.
+    case text(String)
+    /// A thinking block. The text is empty when the CLI kept only its signature.
+    case thinking(String)
+    /// An id into `Transcript.toolCalls`.
+    case toolCall(String)
+    /// A prompt the CLI took while the turn was running.
+    case prompt([ContentBlock])
+  }
+
+  /// The tool_use id for a tool call; otherwise the message's uuid and the block's index, which a reload from disk keeps.
+  public let id: String
+  public let content: Content
+}
+
 /// The main-thread frames from a turn's start through its result.
 /// A turn opens on the first init, assistant or user frame after the previous result.
 public struct Turn: Sendable, Identifiable {
@@ -65,6 +83,8 @@ public struct Turn: Sendable, Identifiable {
   public internal(set) var messageRange: Range<Int>
   /// Main-thread tool calls in order, as ids into `Transcript.toolCalls`.
   public internal(set) var toolCallIds: [String] = []
+  /// What Claude wrote and did on the main thread, in order: one item per assistant content block.
+  public internal(set) var items: [TurnItem] = []
   public internal(set) var result: ResultMessage?
   /// The date on the turn's first dated frame, which is the prompt when the session replays user messages.
   public internal(set) var startedAt: Date?
@@ -164,8 +184,25 @@ public struct Transcript: Sendable {
       }
     }
 
+    // A frame without a uuid is named by its place in `messages`, which only ever grows.
+    let itemPrefix = message.uuid ?? "message-\(messages.count - 1)"
+
     switch message.kind {
     case .assistant(let assistant):
+      if parent == nil, turnIsOpen {
+        for (index, block) in assistant.message.content.enumerated() {
+          let blockId = "\(itemPrefix)#\(index)"
+
+          switch block {
+          case .text(let text): turns[turns.count - 1].items.append(TurnItem(id: blockId, content: .text(text)))
+          case .thinking(let text, _): turns[turns.count - 1].items.append(TurnItem(id: blockId, content: .thinking(text)))
+          case .redactedThinking: turns[turns.count - 1].items.append(TurnItem(id: blockId, content: .thinking("")))
+          case .toolUse(let id, _, _): turns[turns.count - 1].items.append(TurnItem(id: id, content: .toolCall(id)))
+          default: break
+          }
+        }
+      }
+
       for case .toolUse(let id, let name, let input) in assistant.message.content {
         toolCallIndex[id] = toolCalls.count
         toolCalls.append(ToolCall(id: id, name: name, input: input, parentToolUseId: parent, startedAt: message.timestamp))
@@ -176,9 +213,13 @@ public struct Transcript: Sendable {
         tasks.append(ClaudeTask(id: id, toolUseId: id, parentId: parent, kind: .agent, description: input["description"]?.string ?? "", prompt: input["prompt"]?.string, subagentType: input["subagent_type"]?.string))
       }
     case .user(let user):
-      if parent == nil, message.raw["isReplay"]?.bool == true, turnIsOpen, turns[turns.count - 1].prompt == nil {
-        turns[turns.count - 1].prompt = user.content
-        turns[turns.count - 1].origin = message.raw["turnOrigin"]?.string
+      if parent == nil, message.raw["isReplay"]?.bool == true, turnIsOpen {
+        if turns[turns.count - 1].prompt == nil, turns[turns.count - 1].items.isEmpty {
+          turns[turns.count - 1].prompt = user.content
+          turns[turns.count - 1].origin = message.raw["turnOrigin"]?.string
+        } else if !user.content.text.isEmpty {
+          turns[turns.count - 1].items.append(TurnItem(id: "\(itemPrefix)#0", content: .prompt(user.content)))
+        }
       }
 
       for case .toolResult(let toolUseId, let content, let isError) in user.content {

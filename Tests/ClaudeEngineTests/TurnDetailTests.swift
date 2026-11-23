@@ -89,4 +89,41 @@ struct TurnDetailTests {
     #expect(transcript.toolCall("failed")?.lineDelta == nil)
     #expect(transcript.toolCall("read")?.lineDelta == nil)
   }
+
+  @Test func itemsListMainThreadBlocksInOrder() throws {
+    let transcript = try transcript([
+      ["type": "user", "isReplay": true, "uuid": "u1", "message": ["content": "Go"], "parent_tool_use_id": nil],
+      ["type": "assistant", "uuid": "a1", "message": ["id": "m1", "model": "x", "content": [["type": "thinking", "thinking": "Hmm", "signature": "s"], ["type": "text", "text": "Looking."]]], "parent_tool_use_id": nil],
+      ["type": "assistant", "uuid": "a2", "message": ["id": "m1", "model": "x", "content": [["type": "tool_use", "id": "agent-1", "name": "Agent", "input": ["description": "Scan"]]]], "parent_tool_use_id": nil],
+      ["type": "assistant", "uuid": "x1", "message": ["id": "m2", "model": "x", "content": [["type": "text", "text": "inside the agent"], ["type": "tool_use", "id": "read-1", "name": "Read", "input": [:]]]], "parent_tool_use_id": "agent-1"],
+      ["type": "user", "isReplay": true, "uuid": "u2", "message": ["content": "Also check b"], "parent_tool_use_id": nil],
+      ["type": "user", "uuid": "u3", "message": ["content": [["type": "tool_result", "tool_use_id": "agent-1", "content": "ok"]]], "parent_tool_use_id": nil],
+      ["type": "assistant", "message": ["id": "m3", "model": "x", "content": [["type": "redacted_thinking", "data": "zzz"], ["type": "text", "text": "Done."]]], "parent_tool_use_id": nil],
+      ["type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "duration_ms": 5, "duration_api_ms": 4],
+      ["type": "assistant", "uuid": "a4", "message": ["id": "m4", "model": "x", "content": [["type": "text", "text": "A task finished."]]], "parent_tool_use_id": nil],
+      ["type": "user", "isReplay": true, "uuid": "u4", "message": ["content": "Thanks"], "parent_tool_use_id": nil]
+    ])
+
+    #expect(transcript.turns.count == 2)
+    #expect(transcript.turns[0].prompt?.text == "Go")
+    #expect(transcript.turns[0].items.map(\.id) == ["a1#0", "a1#1", "agent-1", "u2#0", "message-5#0", "message-5#1"])
+    #expect(transcript.turns[0].items.map(\.content) == [.thinking("Hmm"), .text("Looking."), .toolCall("agent-1"), .prompt([.text("Also check b")]), .thinking(""), .text("Done.")])
+    #expect(transcript.turns[0].toolCallIds == ["agent-1"])
+    // A prompt that arrives after the turn has content stays in order instead of becoming the turn's prompt.
+    #expect(transcript.turns[1].prompt == nil)
+    #expect(transcript.turns[1].items.map(\.content) == [.text("A task finished."), .prompt([.text("Thanks")])])
+  }
+
+  @Test func loadedItemsKeepTheirIds() throws {
+    let file = FileManager.default.temporaryDirectory.appending(path: "claude-items-\(UUID().uuidString).jsonl")
+    defer { try? FileManager.default.removeItem(at: file) }
+    let lines: [JSONValue] = [
+      ["type": "user", "uuid": "u1", "turnPosition": ["turnIndex": 1], "message": ["role": "user", "content": "Go"]],
+      ["type": "assistant", "uuid": "a1", "message": ["id": "m1", "model": "x", "role": "assistant", "content": [["type": "text", "text": "On it."]]]],
+      ["type": "assistant", "uuid": "a2", "message": ["id": "m1", "model": "x", "role": "assistant", "content": [["type": "tool_use", "id": "t1", "name": "Bash", "input": ["command": "ls"]]]]]
+    ]
+    try lines.map { String(decoding: try $0.encoded(), as: UTF8.self) }.joined(separator: "\n").write(to: file, atomically: true, encoding: .utf8)
+
+    #expect(try Transcript(contentsOf: file).turns.first?.items == [TurnItem(id: "a1#0", content: .text("On it.")), TurnItem(id: "t1", content: .toolCall("t1"))])
+  }
 }
