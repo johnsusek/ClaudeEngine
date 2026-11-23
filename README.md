@@ -163,4 +163,4 @@ The suite runs a fake CLI (`Tests/ClaudeEngineTests/Fixtures/fake_claude.py`) an
 CLAUDE_ENGINE_LIVE=1 swift test --filter LiveTests
 ```
 
-`CLAUDE_ENGINE_LIVE=1 swift test --filter LiveWorkspaceTests` scans your real `~/.claude/projects` and loads every history without changing anything, printing how long each step took.
+`CLAUDE_ENGINE_LIVE=1 swift test --filter LiveWorkspaceTests` scans your real `~/.claude/projects` and loads every history without changing anything, printing how long each step took. It also launches the real CLI once and changes its model, effort and permission mode without running a turn.

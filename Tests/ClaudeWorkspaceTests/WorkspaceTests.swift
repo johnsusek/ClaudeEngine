@@ -415,6 +415,36 @@ struct LiveWorkspaceTests {
     #expect(workspace.unreadable.isEmpty)
   }
 
+  /// Launches the real CLI and changes its settings without running a turn, so it uses no quota.
+  @Test func realSessionReportsAndTakesSettings() async throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: "claude-workspace-live-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root.appending(path: "repo"), withIntermediateDirectories: true)
+    let workspace = Workspace(recordsDirectory: root.appending(path: "records"), projectsDirectory: root.appending(path: "projects"))
+    let session = try await workspace.start(in: root.appending(path: "repo"), settings: SessionSettings(model: "haiku", effort: "low", permissionMode: .plan))
+    let live = try #require(session.live)
+
+    #expect(live.model?.contains("haiku") == true)
+    #expect(live.modelInfo?.value == "haiku")
+    #expect(live.effort == "low")
+    #expect(live.permissionMode == .plan)
+    #expect(!live.fastMode)
+
+    try await live.setPermissionMode(.acceptEdits)
+    try await live.setEffort("medium")
+    #expect(live.permissionMode == .acceptEdits)
+    #expect(live.effort == "medium")
+    await #expect(throws: EngineError.self) { try await live.setPermissionMode(.bypassPermissions) }
+    #expect(live.permissionMode == .acceptEdits)
+
+    for _ in 0..<200 where live.contextUsage == nil { try await Task.sleep(for: .milliseconds(50)) }
+    #expect((live.contextUsage?.maxTokens ?? 0) > 0)
+    #expect(session.settings == SessionSettings(model: "haiku", effort: "medium", permissionMode: .acceptEdits))
+    print("Live settings: \(live.model ?? "nil"), \(live.effort ?? "nil"), \(live.permissionMode?.rawValue ?? "nil"), context \(live.contextUsage?.totalTokens ?? 0) of \(live.contextUsage?.maxTokens ?? 0), issues \(live.issues)")
+    #expect(live.issues.isEmpty)
+    try await workspace.close(session)
+  }
+
   @Test func loadsEveryRealHistory() async throws {
     let workspace = Workspace(recordsDirectory: FileManager.default.temporaryDirectory.appending(path: "claude-workspace-live-\(UUID().uuidString)"))
     try await workspace.reload()
