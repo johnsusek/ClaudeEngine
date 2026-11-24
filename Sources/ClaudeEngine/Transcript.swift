@@ -5,19 +5,11 @@ public struct LineDelta: Sendable, Hashable {
   public let added: Int
   public let removed: Int
 
-  /// Counts the `+` and `-` lines of a tool output's `structuredPatch`, which Edit and Write send.
-  /// A created file has an empty patch, so its content's lines count as added. Nil for output with no patch.
+  /// Counts the `+` and `-` lines of `patchLines(output)`. Nil for output with no patch.
   init?(output: JSONValue?) {
-    guard let hunks = output?["structuredPatch"]?.array else { return nil }
-    let lines = hunks.flatMap { $0["lines"]?.array ?? [] }.compactMap(\.string)
-    var added = lines.count { $0.hasPrefix("+") }
+    guard let lines = patchLines(output) else { return nil }
 
-    if hunks.isEmpty, output?["type"]?.string == "create", let content = output?["content"]?.string, !content.isEmpty {
-      // Bytes, not characters: "\r\n" is one Character, which would hide the final newline.
-      added = content.utf8.count { $0 == UInt8(ascii: "\n") } + (content.utf8.last == UInt8(ascii: "\n") ? 0 : 1)
-    }
-
-    self.added = added
+    added = lines.count { $0.hasPrefix("+") }
     removed = lines.count { $0.hasPrefix("-") }
   }
 
@@ -28,6 +20,28 @@ public struct LineDelta: Sendable, Hashable {
 
   static func + (left: LineDelta, right: LineDelta) -> LineDelta {
     LineDelta(added: left.added + right.added, removed: left.removed + right.removed)
+  }
+}
+
+/// An Edit or Write tool output's `structuredPatch` as diff lines, with a hunk header before each hunk when there are several.
+/// A created file has an empty patch, so its content's lines come back as added lines. Nil for output with no patch.
+public func patchLines(_ output: JSONValue?) -> [String]? {
+  guard let hunks = output?["structuredPatch"]?.array else { return nil }
+
+  if hunks.isEmpty, output?["type"]?.string == "create", let content = output?["content"]?.string, !content.isEmpty {
+    // Split bytes, not characters: "\r\n" is one Character, which would hide the newline in it.
+    var lines = content.utf8.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false).map { "+" + String(decoding: $0, as: UTF8.self) }
+
+    if lines.last == "+" { lines.removeLast() }
+
+    return lines
+  }
+
+  return hunks.flatMap { hunk in
+    let lines = hunk["lines"]?.array?.compactMap(\.string) ?? []
+    guard hunks.count > 1, let oldStart = hunk["oldStart"]?.int, let oldLines = hunk["oldLines"]?.int, let newStart = hunk["newStart"]?.int, let newLines = hunk["newLines"]?.int else { return lines }
+
+    return ["@@ -\(oldStart),\(oldLines) +\(newStart),\(newLines) @@"] + lines
   }
 }
 

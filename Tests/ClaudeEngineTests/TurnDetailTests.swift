@@ -90,6 +90,11 @@ struct TurnDetailTests {
     #expect(transcript.toolCall("update")?.lineDelta?.removed == 1)
     #expect(transcript.toolCall("failed")?.lineDelta == nil)
     #expect(transcript.toolCall("read")?.lineDelta == nil)
+    #expect(patchLines(transcript.toolCall("edit")?.output) == ["@@ -1,3 +1,4 @@", " one", "-two", "+2", "+2.5", " three", "@@ -9,2 +10,1 @@", "-nine", " ten", "\\ No newline at end of file"])
+    #expect(patchLines(transcript.toolCall("update")?.output) == ["-a", "+b"])
+    #expect(patchLines(transcript.toolCall("crlf")?.output) == ["+one\r", "+two\r"])
+    #expect(patchLines(transcript.toolCall("empty")?.output) == [])
+    #expect(patchLines(transcript.toolCall("read")?.output) == nil)
   }
 
   @Test func changedFilesSumLinesPerFile() throws {
