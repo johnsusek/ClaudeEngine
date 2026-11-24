@@ -13,17 +13,18 @@ extension Transcript {
   /// The files hold no result frames, so every turn ends as `.ended`, and no `system/task_*`
   /// frames, so only agents appear in `tasks`. An agent the files do not mark finished reads as stopped. Lines from rewound branches stay in, in file order,
   /// because the `parentUuid` chain also branches at parallel tool calls.
-  public init(contentsOf sessionFile: URL) throws {
+  /// `leavesLastTurnOpen` is for a file another process is still writing mid-turn: its last turn stays running and its agents active.
+  public init(contentsOf sessionFile: URL, leavesLastTurnOpen: Bool = false) throws {
     self.init()
-    // Whatever the files leave active was cut off; no process is running it now.
-    defer { stopActiveTasks() }
+    // Otherwise whatever the files leave active was cut off; no process is running it now.
+    defer { if !leavesLastTurnOpen { stopActiveTasks() } }
 
     for entry in try Self.historyMessages(sessionFile, parentToolUseId: nil) {
       if entry.opensTurn { endTurn() }
       apply(entry.message)
     }
 
-    endTurn()
+    if !leavesLastTurnOpen { endTurn() }
 
     let folder = sessionFile.deletingPathExtension().appending(path: "subagents")
     guard FileManager.default.fileExists(atPath: folder.path) else { return }

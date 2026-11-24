@@ -8,10 +8,11 @@ struct WorkspaceTests {
   let root = FileManager.default.temporaryDirectory.appending(path: "claude-workspace-\(UUID().uuidString)")
   var projectsDirectory: URL { root.appending(path: "projects") }
   var recordsDirectory: URL { root.appending(path: "records") }
+  var sessionsDirectory: URL { root.appending(path: "sessions") }
 
   func makeWorkspace() throws -> Workspace {
     let script = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../ClaudeEngineTests/Fixtures/fake_claude.py").standardizedFileURL
-    return Workspace(recordsDirectory: recordsDirectory, projectsDirectory: projectsDirectory, installation: ClaudeInstallation(executable: script, searchPath: "/usr/bin:/bin"))
+    return Workspace(recordsDirectory: recordsDirectory, projectsDirectory: projectsDirectory, sessionsDirectory: sessionsDirectory, installation: ClaudeInstallation(executable: script, searchPath: "/usr/bin:/bin"))
   }
 
   /// Writes a transcript whose lines are the given frames, modified `age` seconds ago.
@@ -82,6 +83,48 @@ struct WorkspaceTests {
     try writeTranscript("a", folder: "-tmp-repo", lines: [], age: 0)
     try await workspace.loadHistory(session)
     #expect(session.transcript.turns.count == 1)
+  }
+
+  @Test func followsASessionAnotherProcessHasOpen() async throws {
+    defer { try? FileManager.default.removeItem(at: root) }
+    let prompt: JSONValue = ["type": "user", "uuid": "u1", "cwd": "/tmp/repo", "turnPosition": ["turnIndex": 1], "message": ["role": "user", "content": "Go"]]
+    let reply: JSONValue = ["type": "assistant", "uuid": "a1", "message": ["id": "m1", "role": "assistant", "model": "claude", "content": [["type": "text", "text": "Done"]]]]
+    try writeTranscript("a", folder: "-tmp-repo", lines: [prompt], age: 0)
+
+    // A registration whose process is gone does not count.
+    try FileManager.default.createDirectory(at: sessionsDirectory, withIntermediateDirectories: true)
+    try #"{"pid":999999,"sessionId":"a","status":"busy"}"#.write(to: sessionsDirectory.appending(path: "999999.json"), atomically: true, encoding: .utf8)
+    let registration = sessionsDirectory.appending(path: "\(getpid()).json")
+
+    func register(_ status: String) throws {
+      try #"{"pid":\#(getpid()),"sessionId":"a","status":"\#(status)","entrypoint":"cli"}"#.write(to: registration, atomically: true, encoding: .utf8)
+    }
+
+    let workspace = try makeWorkspace()
+    try await workspace.reload()
+    let session = try #require(workspace.session("a"))
+    await workspace.readOwners()
+    #expect(session.owner == nil)
+
+    try register("busy")
+    await workspace.readOwners()
+    try await workspace.loadHistory(session)
+    #expect(session.owner == SessionOwner(pid: getpid(), status: "busy", entrypoint: "cli"))
+    #expect(session.transcript.turns.map(\.status) == [.running])
+    await #expect(throws: EngineError.openElsewhere(pid: getpid())) { try await workspace.open(session) }
+
+    try writeTranscript("a", folder: "-tmp-repo", lines: [prompt, reply], age: 0)
+    await workspace.readOwners()
+    #expect(session.transcript.turns.first?.items.count == 1)
+    #expect(session.transcript.turns.map(\.status) == [.running])
+
+    try register("idle")
+    await workspace.readOwners()
+    #expect(session.transcript.turns.map(\.status) == [.ended])
+
+    try FileManager.default.removeItem(at: registration)
+    await workspace.readOwners()
+    #expect(session.owner == nil)
   }
 
   @Test func recordsSurviveReload() async throws {
@@ -225,7 +268,7 @@ struct WorkspaceTests {
 
   @Test func failedStartLeavesNoSession() async throws {
     defer { try? FileManager.default.removeItem(at: root) }
-    let workspace = Workspace(recordsDirectory: recordsDirectory, projectsDirectory: projectsDirectory, installation: ClaudeInstallation(executable: root.appending(path: "missing"), searchPath: "/usr/bin:/bin"))
+    let workspace = Workspace(recordsDirectory: recordsDirectory, projectsDirectory: projectsDirectory, sessionsDirectory: sessionsDirectory, installation: ClaudeInstallation(executable: root.appending(path: "missing"), searchPath: "/usr/bin:/bin"))
 
     await #expect(throws: (any Error).self) { try await workspace.start(in: FileManager.default.temporaryDirectory) }
     #expect(workspace.projects.isEmpty)

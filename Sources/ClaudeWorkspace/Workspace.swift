@@ -11,6 +11,8 @@ public final class Workspace {
   public private(set) var unreadable: [URL] = []
 
   @ObservationIgnored public let projectsDirectory: URL
+  /// Where every running CLI registers itself as `<pid>.json`.
+  @ObservationIgnored public let sessionsDirectory: URL
   @ObservationIgnored public let recordsURL: URL
   /// The CLI live sessions run. Nil finds `claude` on the login shell's PATH.
   @ObservationIgnored public let installation: ClaudeInstallation?
@@ -29,10 +31,11 @@ public final class Workspace {
     var settings: SessionSettings?
   }
 
-  /// `projectsDirectory` defaults to `$CLAUDE_CONFIG_DIR/projects`, or `~/.claude/projects`.
-  public init(recordsDirectory: URL, projectsDirectory: URL? = nil, installation: ClaudeInstallation? = nil) {
+  /// `projectsDirectory` and `sessionsDirectory` default to `projects` and `sessions` in `$CLAUDE_CONFIG_DIR`, or in `~/.claude`.
+  public init(recordsDirectory: URL, projectsDirectory: URL? = nil, sessionsDirectory: URL? = nil, installation: ClaudeInstallation? = nil) {
     let configDirectory = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"].map { URL(filePath: $0) } ?? URL.homeDirectory.appending(path: ".claude")
     self.projectsDirectory = projectsDirectory ?? configDirectory.appending(path: "projects")
+    self.sessionsDirectory = sessionsDirectory ?? configDirectory.appending(path: "sessions")
     self.recordsURL = recordsDirectory.appending(path: "records.json")
     self.installation = installation
   }
@@ -111,10 +114,13 @@ public final class Workspace {
     try forgotten.get()
   }
 
-  /// Resumes a session's conversation in a new process, unless one is already running.
+  /// Resumes a session's conversation in a new process, unless one is already running. A session another process has open is refused.
   @discardableResult
   public func open(_ session: Session, configure: (inout SessionOptions) -> Void = { _ in }) async throws -> LiveSession {
     if let live = session.live, live.isRunning { return live }
+
+    if let owner = session.owner { throw EngineError.openElsewhere(pid: owner.pid) }
+
     try await loadHistory(session)
 
     var options = launchOptions(for: session, configure)
@@ -133,16 +139,55 @@ public final class Workspace {
 
     guard let file = session.transcriptFile else { return }
 
-    let load = Task { session.transcript = try await Self.readHistory(file) }
-    session.historyLoad = load
-
     do {
-      try await load.value
+      try await read(session, from: file).value
     } catch {
       // A failed read can be tried again.
       session.historyLoad = nil
       throw error
     }
+  }
+
+  /// Marks the sessions another process has open, and re-reads the history of each one already read here whose transcript changed,
+  /// or whose process went idle, busy or away. Call it every second or so.
+  public func readOwners() async {
+    let owners = await Self.owners(in: sessionsDirectory)
+
+    for session in sessionsById.values {
+      let wasOwned = session.owner != nil
+      // This app's own processes register too.
+      let owner = session.live?.isRunning == true ? nil : owners[session.id]
+
+      if session.owner != owner { session.owner = owner }
+
+      guard owner != nil || wasOwned, let load = session.historyLoad, let file = session.transcriptFile else { continue }
+
+      // A read still in flight finishes first, so two reads never race.
+      _ = try? await load.value
+
+      guard session.live?.isRunning != true, Self.stamp(file, leavesTurnOpen: session.owner?.isBusy == true) != session.historyStamp else { continue }
+
+      // A line caught half written fails to parse; the last good read stays for `open`, and the next call tries again.
+      if (try? await read(session, from: file).value) == nil { session.historyLoad = load }
+    }
+  }
+
+  /// Reads the transcript into the session, leaving its last turn open while another process is busy with it.
+  private func read(_ session: Session, from file: URL) -> Task<Void, any Error> {
+    let isOpen = session.owner?.isBusy == true
+    let stamp = Self.stamp(file, leavesTurnOpen: isOpen)
+    let load = Task {
+      session.transcript = try await Self.readHistory(file, leavesLastTurnOpen: isOpen)
+      session.historyStamp = stamp
+    }
+
+    session.historyLoad = load
+    return load
+  }
+
+  private static func stamp(_ file: URL, leavesTurnOpen: Bool) -> HistoryStamp {
+    let attributes = try? FileManager.default.attributesOfItem(atPath: file.path)
+    return HistoryStamp(modified: attributes?[.modificationDate] as? Date, size: (attributes?[.size] as? NSNumber)?.intValue, leavesTurnOpen: leavesTurnOpen)
   }
 
   /// Sets the app's title for a session; nil falls back to the CLI's.
@@ -241,7 +286,29 @@ public final class Workspace {
   }
 
   @concurrent
-  private static func readHistory(_ file: URL) async throws -> Transcript { try Transcript(contentsOf: file) }
+  private static func readHistory(_ file: URL, leavesLastTurnOpen: Bool) async throws -> Transcript { try Transcript(contentsOf: file, leavesLastTurnOpen: leavesLastTurnOpen) }
+
+  /// The sessions running CLIs have registered, by session id. A process that crashed leaves its file behind, so only live pids count.
+  @concurrent
+  private static func owners(in directory: URL) async -> [String: SessionOwner] {
+    struct Entry: Decodable {
+      let pid: Int32
+      let sessionId: String
+      let status: String?
+      let entrypoint: String?
+    }
+
+    let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+    var owners: [String: SessionOwner] = [:]
+
+    for file in files where file.pathExtension == "json" {
+      guard let entry = try? JSONDecoder().decode(Entry.self, from: Data(contentsOf: file)), kill(entry.pid, 0) == 0 || errno == EPERM else { continue }
+
+      owners[entry.sessionId] = SessionOwner(pid: entry.pid, status: entry.status ?? "idle", entrypoint: entry.entrypoint)
+    }
+
+    return owners
+  }
 
   @concurrent
   /// The readable transcripts, the ones that failed to read, and the id of every transcript file, readable or not.

@@ -18,6 +18,24 @@ public struct SessionSettings: Codable, Sendable, Hashable {
   }
 }
 
+/// Another process that has a session open, such as `claude` in a terminal or the Claude app, from the CLI's `sessions/<pid>.json`.
+public struct SessionOwner: Sendable, Equatable {
+  public var pid: Int32
+  /// `idle`, `busy`, or `waiting` while it asks its user something.
+  public var status: String
+  /// How the process was started: `cli`, `claude-desktop` and others.
+  public var entrypoint: String?
+
+  public var isBusy: Bool { status != "idle" }
+}
+
+/// When a session's history was read: the transcript's date and size, and whether the last turn was left open.
+struct HistoryStamp: Equatable {
+  var modified: Date?
+  var size: Int?
+  var leavesTurnOpen: Bool
+}
+
 /// One Claude conversation, on disk as `<id>.jsonl`, whether or not a process is attached to it.
 @MainActor @Observable
 public final class Session: Identifiable {
@@ -49,8 +67,11 @@ public final class Session: Identifiable {
   public internal(set) var children: [Session] = []
   /// The attached process, from `Workspace.start` or `Workspace.open`. It stays after the process exits so its exit status and task list stay readable.
   public internal(set) var live: LiveSession?
+  /// The other process that has this session open. Nil while it runs here or nowhere.
+  public internal(set) var owner: SessionOwner?
   /// The read of the transcript from disk, in flight or done. A session started here has nothing to read.
   @ObservationIgnored var historyLoad: Task<Void, any Error>?
+  @ObservationIgnored var historyStamp: HistoryStamp?
 
   public var title: String? { appTitle ?? customTitle ?? lastPrompt }
 
