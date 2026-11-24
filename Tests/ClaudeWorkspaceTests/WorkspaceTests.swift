@@ -341,6 +341,40 @@ struct WorkspaceTests {
     await live.close()
   }
 
+  @Test func firstPromptTitlesANewSession() async throws {
+    defer { try? FileManager.default.removeItem(at: root) }
+    let workspace = try makeWorkspace()
+    let session = try await workspace.start(in: FileManager.default.temporaryDirectory)
+    let live = try #require(session.live)
+
+    try await live.send("fix the login test")
+    try await until { session.customTitle == "Title for fix the login test" }
+    try await until { session.transcript.turns.first?.status == .completed }
+
+    // Later prompts keep the first title.
+    try await live.send("and the signup test")
+    try await until { session.transcript.turns.count == 2 && session.transcript.turns[1].status == .completed }
+    #expect(session.title == "Title for fix the login test")
+    #expect(live.issues.isEmpty)
+
+    await live.close()
+  }
+
+  @Test func sessionRenamedHereGetsNoGeneratedTitle() async throws {
+    defer { try? FileManager.default.removeItem(at: root) }
+    let workspace = try makeWorkspace()
+    let session = try await workspace.start(in: FileManager.default.temporaryDirectory)
+    let live = try #require(session.live)
+
+    try workspace.rename(session, to: "Mine")
+    try await live.send("fix the login test")
+    try await until { session.transcript.turns.first?.status == .completed }
+    #expect(session.customTitle == nil)
+    #expect(session.title == "Mine")
+
+    await live.close()
+  }
+
   @Test func activityFollowsTaskSummaryAndClearsWithTheTurn() async throws {
     defer { try? FileManager.default.removeItem(at: root) }
     let workspace = try makeWorkspace()

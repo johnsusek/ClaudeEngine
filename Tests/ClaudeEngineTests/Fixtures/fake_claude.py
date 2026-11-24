@@ -74,6 +74,11 @@ def control(request_id, request):
       success(request_id, {"canRewind": True, "filesChanged": ["/tmp/a.txt"], "insertions": 2, "deletions": 1})
     else:
       success(request_id, {"canRewind": True, "skippedLinks": 0, "echo": request["user_message_id"]})
+  elif subtype == "generate_session_title":
+    success(request_id, {"title": "Title for " + request["description"]})
+  elif subtype == "rename_session":
+    emit({"type": "system", "subtype": "session_title_changed", "title": request["title"], "session_id": session})
+    success(request_id, {})
   elif subtype == "interrupt":
     success(request_id, {"still_queued": ["q-1"]})
   elif subtype == "mcp_toggle" and request["serverName"] != "files":

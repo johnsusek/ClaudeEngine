@@ -47,6 +47,8 @@ struct DecodingTests {
       case .status(let status):
         kinds.append("status:\(status.status ?? "none")")
         #expect(status.permissionMode == nil)
+      case .titleChanged(let title):
+        kinds.append("title:\(title)")
       case .system(let subtype):
         kinds.append("system:\(subtype)")
       case .unknown(let type):

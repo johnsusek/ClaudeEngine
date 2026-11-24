@@ -44,6 +44,8 @@ public final class LiveSession {
   /// Counts `get_settings` reads, so a reply that a newer read has overtaken is dropped.
   @ObservationIgnored private var appliedReads = 0
   @ObservationIgnored private var usageReads = 0
+  /// Set once the first prompt went out for a title, so a second send before the title arrives asks for none.
+  @ObservationIgnored private var titleRequested = false
 
   init(options: SessionOptions, session: Session, hostServers: [HostServer], saveRecord: @escaping @MainActor (Session) throws -> Void) {
     self.session = session
@@ -119,12 +121,37 @@ public final class LiveSession {
 
   @discardableResult
   public func send(_ text: String, uuid: String = UUID().uuidString.lowercased()) async throws -> String {
-    try await engine.send(text, uuid: uuid)
+    let sent = try await engine.send(text, uuid: uuid)
+    requestTitle(for: text)
+    return sent
   }
 
   @discardableResult
   public func send(_ blocks: [InputBlock]) async throws -> String {
-    try await engine.send(blocks)
+    let sent = try await engine.send(blocks)
+    let texts = blocks.compactMap { block in
+      guard case .text(let text) = block else { return nil as String? }
+      return text
+    }
+
+    requestTitle(for: texts.joined(separator: "\n\n"))
+    return sent
+  }
+
+  /// Names a session that has no title from its first prompt, the way the desktop app does. The CLI's echo of the rename sets `customTitle`.
+  private func requestTitle(for prompt: String) {
+    guard let session, session.title == nil, !titleRequested, !prompt.isEmpty else { return }
+
+    titleRequested = true
+    Task {
+      do {
+        guard let title = try await engine.generateTitle(for: prompt) else { return }
+
+        try await engine.rename(session.id, to: title)
+      } catch {
+        if isRunning { issues.append("Could not title the session: \(error.localizedDescription)") }
+      }
+    }
   }
 
   public func interrupt() async throws {
@@ -217,6 +244,8 @@ public final class LiveSession {
         activity = detail
       case .status(let status):
         if let mode = status.permissionMode { follow(mode) }
+      case .titleChanged(let title):
+        session?.customTitle = title.isEmpty ? nil : title
       case .systemInit(let info):
         model = info.model
         follow(info.permissionMode)

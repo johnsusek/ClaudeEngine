@@ -201,6 +201,17 @@ public actor ClaudeSession {
     return try decode(AppliedSettings.self, from: payload["applied"] ?? [:], subtype: "get_settings")
   }
 
+  /// Asks a small model for a short title for `description`, such as the first prompt. Nil when the model gave none.
+  /// The CLI saves nothing; `rename` does.
+  public func generateTitle(for description: String) async throws -> String? {
+    try await request("generate_session_title", ["description": .string(description), "persist": false])["title"]?.string
+  }
+
+  /// Saves the session's name to its transcript as `custom-title`. The CLI echoes it as `system/session_title_changed`.
+  public func rename(_ sessionId: String, to title: String) async throws {
+    try await request("rename_session", ["title": .string(title), "source": "host", "session_id": .string(sessionId)])
+  }
+
   /// Summarizes the conversation to free context. Progress arrives as `system/compact_boundary`.
   @discardableResult
   public func compact(instructions: String? = nil) throws -> String {

@@ -10,6 +10,8 @@ public struct Message: Sendable {
     case taskSummary(String?)
     /// `system/status`: what the CLI is doing between frames, and the permission mode whenever it changes.
     case status(SystemStatus)
+    /// `system/session_title_changed`: the session's name, after each rename and at launch when it has one. AI titles do not count.
+    case titleChanged(String)
     case system(subtype: String)
     case assistant(AssistantMessage)
     case user(UserMessage)
@@ -48,6 +50,8 @@ public struct Message: Sendable {
       kind = .taskSummary(raw["detail"]?.string)
     case "system" where raw["subtype"]?.string == "status":
       kind = .status(try decoder.decode(SystemStatus.self, from: data))
+    case "system" where raw["subtype"]?.string == "session_title_changed":
+      kind = .titleChanged(raw["title"]?.string ?? "")
     case "system":
       kind = .system(subtype: raw["subtype"]?.string ?? "")
     case "assistant":
