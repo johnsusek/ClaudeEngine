@@ -17,6 +17,8 @@ public enum EngineError: Error, Sendable, Equatable {
   case commandFailed(command: String, stderr: String)
   /// A transcript line that did not decode as the message its type names.
   case historyLine(file: String, line: Int, reason: String)
+  /// A host tool was called without an argument it needs.
+  case missingArgument(String)
 }
 
 extension EngineError: LocalizedError {
@@ -32,6 +34,7 @@ extension EngineError: LocalizedError {
     case .unsupportedAttachment(let path): "Only images and PDFs can be attached: \(path)"
     case .commandFailed(let command, let stderr): "\(command) failed: \(stderr)"
     case .historyLine(let file, let line, let reason): "Line \(line) of \(file) is unreadable: \(reason)"
+    case .missingArgument(let key): "Missing argument: \(key)"
     }
   }
 }

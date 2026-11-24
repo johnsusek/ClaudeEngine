@@ -4,11 +4,11 @@ import Testing
 
 @Suite(.timeLimit(.minutes(1)))
 struct SessionTests {
-  func makeSession(permissionHandler: PermissionHandler? = nil, elicitationHandler: ElicitationHandler? = nil) throws -> ClaudeSession {
+  func makeSession(permissionHandler: PermissionHandler? = nil, elicitationHandler: ElicitationHandler? = nil, hostServers: [HostServer] = []) throws -> ClaudeSession {
     let script = try #require(Bundle.module.url(forResource: "fake_claude", withExtension: "py", subdirectory: "Fixtures"))
     var options = SessionOptions(workingDirectory: FileManager.default.temporaryDirectory)
     options.installation = ClaudeInstallation(executable: script, searchPath: "/usr/bin:/bin")
-    return ClaudeSession(options: options, permissionHandler: permissionHandler, elicitationHandler: elicitationHandler)
+    return ClaudeSession(options: options, permissionHandler: permissionHandler, elicitationHandler: elicitationHandler, hostServers: hostServers)
   }
 
   /// Reads events until `match` returns a value.

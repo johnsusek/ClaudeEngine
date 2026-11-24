@@ -47,10 +47,19 @@ def system_init():
 def assistant(blocks):
   emit({"type": "assistant", "message": {"id": "msg_1", "model": "claude-test", "role": "assistant", "content": blocks, "stop_reason": None, "usage": {"input_tokens": 1, "output_tokens": 1}}, "parent_tool_use_id": None, "session_id": session, "uuid": "a-1"})
 
+def mcp(request_id, server, message):
+  emit({"type": "control_request", "request_id": request_id, "request": {"subtype": "mcp_message", "server_name": server, "message": message}})
+
 def control(request_id, request):
   subtype = request.get("subtype")
 
   if subtype == "initialize":
+    # Connects each host server the way the CLI does, right after answering.
+    for server in request.get("sdkMcpServers") or []:
+      threading.Timer(0.05, lambda server=server: (
+        mcp("mcp-init-" + server, server, {"method": "initialize", "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "claude-code", "version": "9.9.9"}}, "jsonrpc": "2.0", "id": 0}),
+        mcp("mcp-ready-" + server, server, {"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        mcp("mcp-list-" + server, server, {"method": "tools/list", "jsonrpc": "2.0", "id": 1}))).start()
     success(request_id, {"commands": [{"name": "compact", "description": "Compact", "argumentHint": ""}], "agents": [], "models": [{"value": "default", "displayName": "Default", "description": "Default model", "resolvedModel": "claude-test", "supportedEffortLevels": ["low", "medium", "high"], "supportsFastMode": True, "supportsAutoMode": True}, {"value": "small", "displayName": "Small", "description": "Small model", "resolvedModel": "claude-small"}], "account": {"email": "test@example.com", "subscriptionType": "max"}, "output_style": "default", "available_output_styles": ["default"], "claude_code_version": "9.9.9", "current_permission_mode": state["mode"], "fast_mode_state": "off", "fast_mode_disabled_reason": "sdk_opt_in_required"})
   elif subtype == "get_context_usage":
     # Answered late so a request sent after it is answered first.
@@ -133,6 +142,13 @@ def prompt(text):
   elif text == "withdraw":
     emit({"type": "control_request", "request_id": "perm-2", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "sleep"}, "tool_use_id": "toolu_2"}})
     threading.Timer(0.2, lambda: (emit({"type": "control_cancel_request", "request_id": "perm-2"}), result("withdrawn"))).start()
+  elif text.startswith("host "):
+    # host <server> <tool> <json arguments>
+    _, server, tool, arguments = text.split(" ", 3)
+    mcp("mcp-call", server, {"method": "tools/call", "params": {"name": tool, "arguments": json.loads(arguments), "_meta": {"claudecode/toolUseId": "toolu_9", "progressToken": 2}}, "jsonrpc": "2.0", "id": 2})
+  elif text == "host-cancel":
+    mcp("mcp-slow", "app", {"method": "tools/call", "params": {"name": "slow", "arguments": {}}, "jsonrpc": "2.0", "id": 3})
+    threading.Timer(0.2, lambda: (emit({"type": "control_cancel_request", "request_id": "mcp-slow"}), result("cancelled"))).start()
   elif text == "mystery":
     emit({"type": "control_request", "request_id": "ask-1", "request": {"subtype": "mystery"}})
   elif text == "elicit":

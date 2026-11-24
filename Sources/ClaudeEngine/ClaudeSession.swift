@@ -4,7 +4,7 @@ import Subprocess
 public enum SessionEvent: Sendable {
   case message(Message)
   case stderr(String)
-  /// The CLI withdrew a permission or elicitation request; the handler's task was cancelled.
+  /// The CLI withdrew a permission, elicitation or host tool request; the handler's task was cancelled.
   case requestWithdrawn(requestId: String)
   /// A control request the engine cannot serve. It was answered with an error.
   case unhandledControlRequest(JSONValue)
@@ -52,6 +52,7 @@ public actor ClaudeSession {
   private let eventSink: AsyncStream<SessionEvent>.Continuation
   private let permissionHandler: PermissionHandler?
   private let elicitationHandler: ElicitationHandler?
+  private let hostServers: [HostServer]
   private var transport: Transport?
   private var started = false
   private var pending: [String: PendingRequest] = [:]
@@ -64,11 +65,13 @@ public actor ClaudeSession {
 
   /// Without a permission handler the CLI never asks; tools outside the allow rules are denied.
   /// Without an elicitation handler, MCP servers' questions are declined.
-  public init(options: SessionOptions, permissionHandler: PermissionHandler? = nil, elicitationHandler: ElicitationHandler? = nil) {
+  /// `hostServers` are MCP servers this process serves to the CLI itself.
+  public init(options: SessionOptions, permissionHandler: PermissionHandler? = nil, elicitationHandler: ElicitationHandler? = nil, hostServers: [HostServer] = []) {
     (events, eventSink) = AsyncStream.makeStream(of: SessionEvent.self)
     self.options = options
     self.permissionHandler = permissionHandler
     self.elicitationHandler = elicitationHandler
+    self.hostServers = hostServers
   }
 
   deinit {
@@ -102,7 +105,7 @@ public actor ClaudeSession {
 
     transport = try await Transport.launch(
       executable: installation.executable,
-      arguments: options.arguments(permissionPrompts: permissionHandler != nil),
+      arguments: launchArguments,
       environment: options.environment(searchPath: installation.searchPath),
       workingDirectory: options.workingDirectory,
       onLine: { [weak self] line in await self?.receive(line) },
@@ -111,7 +114,7 @@ public actor ClaudeSession {
     )
 
     do {
-      let info = try decode(InitializeInfo.self, from: try await request("initialize"), subtype: "initialize")
+      let info = try decode(InitializeInfo.self, from: try await request("initialize", hostServers.isEmpty ? [:] : ["sdkMcpServers": .array(hostServers.map { .string($0.name) })]), subtype: "initialize")
       initializeInfo = info
       commands = info.commands
       return info
@@ -119,6 +122,13 @@ public actor ClaudeSession {
       transport?.terminate()
       throw error
     }
+  }
+
+  /// Host tools that do not ask permission join the allowed tools, so the CLI runs them without a prompt.
+  var launchArguments: [String] {
+    var launch = options
+    launch.allowedTools += hostServers.flatMap { server in server.tools.filter { !$0.asksPermission }.map { "mcp__\(server.name)__\($0.name)" } }
+    return launch.arguments(permissionPrompts: permissionHandler != nil)
   }
 
   /// Queues a user message and returns its uuid. Messages sent mid-turn run after it.
@@ -408,6 +418,17 @@ public actor ClaudeSession {
       hostTasks[requestId] = Task { [weak self] in
         let response = await elicitationHandler(elicitation)
         await self?.finishHostRequest(requestId, with: .success(response.json))
+      }
+    case "mcp_message":
+      guard let server = hostServers.first(where: { $0.name == request["server_name"]?.string }), let message = request["message"] else {
+        reply(to: requestId, error: "Unknown host server: \(request["server_name"]?.string ?? "")")
+        eventSink.yield(.unhandledControlRequest(frame))
+        return
+      }
+
+      hostTasks[requestId] = Task { [weak self] in
+        let response = await server.answer(message)
+        await self?.finishHostRequest(requestId, with: .success(["mcp_response": response]))
       }
     case "request_user_dialog":
       // Sent only for dialog kinds the host declared, and this engine declares none; an answer would be discarded.

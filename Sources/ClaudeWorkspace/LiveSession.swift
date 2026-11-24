@@ -45,16 +45,16 @@ public final class LiveSession {
   @ObservationIgnored private var appliedReads = 0
   @ObservationIgnored private var usageReads = 0
 
-  init(options: SessionOptions, session: Session, saveSettings: @escaping @MainActor (Session) throws -> Void) {
+  init(options: SessionOptions, session: Session, hostServers: [HostServer], saveSettings: @escaping @MainActor (Session) throws -> Void) {
     self.session = session
     self.saveSettings = saveSettings
     // A resumed session's history already holds its task calls.
     taskList = TaskList(session.transcript)
     let owner = Owner()
-    engine = ClaudeSession(options: options) { request in
+    engine = ClaudeSession(options: options, permissionHandler: { request in
       guard let live = await owner.live else { return .deny(message: "The session closed.") }
       return await live.ask(request)
-    }
+    }, hostServers: hostServers)
     owner.live = self
     eventLoop = Task { [weak self, events = engine.events] in
       for await event in events { self?.handle(event) }

@@ -14,6 +14,10 @@ public final class Workspace {
   @ObservationIgnored public let recordsURL: URL
   /// The CLI live sessions run. Nil finds `claude` on the login shell's PATH.
   @ObservationIgnored public let installation: ClaudeInstallation?
+  /// The in-process MCP servers each live session serves to its CLI.
+  @ObservationIgnored public var hostServers: @MainActor (Session) -> [HostServer] = { _ in [] }
+  /// Added to every session's system prompt.
+  @ObservationIgnored public var appendSystemPrompt: String?
   @ObservationIgnored private var sessionsById: [String: Session] = [:]
   @ObservationIgnored private var records: [String: Record] = [:]
 
@@ -159,12 +163,13 @@ public final class Workspace {
     options.model = session.settings.model
     options.effort = session.settings.effort
     options.permissionMode = session.settings.permissionMode
+    options.appendSystemPrompt = appendSystemPrompt
     configure(&options)
     return options
   }
 
   private func makeLive(_ options: SessionOptions, _ session: Session) -> LiveSession {
-    LiveSession(options: options, session: session) { [weak self] session in
+    LiveSession(options: options, session: session, hostServers: hostServers(session)) { [weak self] session in
       // A pick still in flight when `close` forgot a blank session must not bring its record back.
       guard let self, sessionsById[session.id] != nil else { return }
 
