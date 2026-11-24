@@ -9,10 +9,11 @@ struct WorkspaceTests {
   var projectsDirectory: URL { root.appending(path: "projects") }
   var recordsDirectory: URL { root.appending(path: "records") }
   var sessionsDirectory: URL { root.appending(path: "sessions") }
+  var desktopDirectory: URL { root.appending(path: "desktop") }
 
   func makeWorkspace() throws -> Workspace {
     let script = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../ClaudeEngineTests/Fixtures/fake_claude.py").standardizedFileURL
-    return Workspace(recordsDirectory: recordsDirectory, projectsDirectory: projectsDirectory, sessionsDirectory: sessionsDirectory, installation: ClaudeInstallation(executable: script, searchPath: "/usr/bin:/bin"))
+    return Workspace(recordsDirectory: recordsDirectory, projectsDirectory: projectsDirectory, sessionsDirectory: sessionsDirectory, desktopSessionsDirectory: desktopDirectory, installation: ClaudeInstallation(executable: script, searchPath: "/usr/bin:/bin"))
   }
 
   /// Writes a transcript whose lines are the given frames, modified `age` seconds ago.
@@ -127,6 +128,51 @@ struct WorkspaceTests {
     #expect(session.owner == nil)
   }
 
+  /// Writes a desktop app session file; times are seconds before now.
+  func writeDesktop(_ id: String, focused: TimeInterval?, turnEnded: TimeInterval?) throws {
+    let folder = desktopDirectory.appending(path: "account/org")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let now = Date.now.timeIntervalSince1970 * 1000
+    var entry: [String: JSONValue] = ["sessionId": .string("local_\(id)"), "cliSessionId": .string(id)]
+    if let focused { entry["lastFocusedAt"] = .number(now - focused * 1000) }
+    if let turnEnded { entry["lastTurnEdgeAt"] = .number(now - turnEnded * 1000) }
+    try JSONEncoder().encode(JSONValue.object(entry)).write(to: folder.appending(path: "local_\(id).json"))
+  }
+
+  @Test func unreadFollowsTheDesktopAppAndThisApp() async throws {
+    defer { try? FileManager.default.removeItem(at: root) }
+    for id in ["watched", "left", "never", "shown", "local"] {
+      try writeTranscript(id, folder: "-tmp-repo", lines: [message(cwd: "/tmp/repo")], age: 0)
+    }
+
+    // "watched" ended while on screen, then "left" was focused, ended later, and "shown" took over before that.
+    try writeDesktop("watched", focused: 100, turnEnded: 90)
+    try writeDesktop("left", focused: 80, turnEnded: 50)
+    try writeDesktop("shown", focused: 60, turnEnded: 10)
+    try writeDesktop("never", focused: nil, turnEnded: 30)
+
+    let workspace = try makeWorkspace()
+    try await workspace.reload()
+    await workspace.readDesktop()
+    let unread = { (id: String) in workspace.session(id)?.isUnread }
+
+    #expect(unread("watched") == false)
+    #expect(unread("left") == true)
+    #expect(unread("never") == true)
+    #expect(unread("shown") == false)
+    #expect(unread("local") == false)
+
+    let left = try #require(workspace.session("left"))
+    try workspace.markRead(left)
+    #expect(!left.isUnread)
+
+    let reloaded = try makeWorkspace()
+    try await reloaded.reload()
+    await reloaded.readDesktop()
+    #expect(reloaded.session("left")?.isUnread == false)
+    #expect(reloaded.session("never")?.isUnread == true)
+  }
+
   @Test func recordsSurviveReload() async throws {
     defer { try? FileManager.default.removeItem(at: root) }
     try writeTranscript("a", folder: "-tmp-repo", lines: [message(cwd: "/tmp/repo"), ["type": "custom-title", "customTitle": "From CLI"]], age: 0)
@@ -200,10 +246,14 @@ struct WorkspaceTests {
     let live = try await workspace.open(session)
 
     #expect(session.transcript.turns.map(\.status) == [.ended])
+    #expect(!session.isUnread)
     try await live.send("again")
     try await until { session.transcript.turns.last?.status == .completed }
     #expect(session.transcript.turns.count == 2)
     #expect(session.transcript.turns.first?.prompt?.text == "Earlier")
+    #expect(session.isUnread)
+    try workspace.markRead(session)
+    #expect(!session.isUnread)
 
     await live.close()
   }

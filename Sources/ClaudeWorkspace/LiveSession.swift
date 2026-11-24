@@ -39,15 +39,15 @@ public final class LiveSession {
 
   @ObservationIgnored private var answers: [String: CheckedContinuation<PermissionDecision, Never>] = [:]
   @ObservationIgnored private var eventLoop: Task<Void, Never>?
-  /// Writes the session's settings to the workspace's records.
-  @ObservationIgnored private let saveSettings: @MainActor (Session) throws -> Void
+  /// Writes the session's settings and turn end to the workspace's records.
+  @ObservationIgnored private let saveRecord: @MainActor (Session) throws -> Void
   /// Counts `get_settings` reads, so a reply that a newer read has overtaken is dropped.
   @ObservationIgnored private var appliedReads = 0
   @ObservationIgnored private var usageReads = 0
 
-  init(options: SessionOptions, session: Session, hostServers: [HostServer], saveSettings: @escaping @MainActor (Session) throws -> Void) {
+  init(options: SessionOptions, session: Session, hostServers: [HostServer], saveRecord: @escaping @MainActor (Session) throws -> Void) {
     self.session = session
-    self.saveSettings = saveSettings
+    self.saveRecord = saveRecord
     // A resumed session's history already holds its task calls.
     taskList = TaskList(session.transcript)
     let owner = Owner()
@@ -114,7 +114,7 @@ public final class LiveSession {
     guard let session else { return }
 
     change(&session.settings)
-    try saveSettings(session)
+    try saveRecord(session)
   }
 
   @discardableResult
@@ -222,6 +222,17 @@ public final class LiveSession {
         follow(info.permissionMode)
       case .result where message.raw["parent_tool_use_id"]?.string == nil:
         activity = nil
+
+        if let session {
+          session.turnEndedAt = .now
+
+          do {
+            try saveRecord(session)
+          } catch {
+            issues.append("Could not save when the turn ended: \(error.localizedDescription)")
+          }
+        }
+
         // A slash command or a fallback can change the model and effort during a turn.
         Task {
           await readApplied()

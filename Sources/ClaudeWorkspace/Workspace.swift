@@ -14,6 +14,8 @@ public final class Workspace {
   /// Where every running CLI registers itself as `<pid>.json`.
   @ObservationIgnored public let sessionsDirectory: URL
   @ObservationIgnored public let recordsURL: URL
+  /// The desktop app's `claude-code-sessions` folder, whose focus times say which sessions were read there.
+  @ObservationIgnored public let desktopSessionsDirectory: URL
   /// The CLI live sessions run. Nil finds `claude` on the login shell's PATH.
   @ObservationIgnored public let installation: ClaudeInstallation?
   /// The in-process MCP servers each live session serves to its CLI.
@@ -22,6 +24,7 @@ public final class Workspace {
   @ObservationIgnored public var appendSystemPrompt: String?
   @ObservationIgnored private var sessionsById: [String: Session] = [:]
   @ObservationIgnored private var records: [String: Record] = [:]
+  @ObservationIgnored private var desktopSessions = DesktopSessions()
 
   private struct Record: Codable {
     var parentId: String?
@@ -29,14 +32,17 @@ public final class Workspace {
     var isArchived = false
     var isPinned = false
     var settings: SessionSettings?
+    var readAt: Date?
+    var turnEndedAt: Date?
   }
 
   /// `projectsDirectory` and `sessionsDirectory` default to `projects` and `sessions` in `$CLAUDE_CONFIG_DIR`, or in `~/.claude`.
-  public init(recordsDirectory: URL, projectsDirectory: URL? = nil, sessionsDirectory: URL? = nil, installation: ClaudeInstallation? = nil) {
+  public init(recordsDirectory: URL, projectsDirectory: URL? = nil, sessionsDirectory: URL? = nil, desktopSessionsDirectory: URL? = nil, installation: ClaudeInstallation? = nil) {
     let configDirectory = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"].map { URL(filePath: $0) } ?? URL.homeDirectory.appending(path: ".claude")
     self.projectsDirectory = projectsDirectory ?? configDirectory.appending(path: "projects")
     self.sessionsDirectory = sessionsDirectory ?? configDirectory.appending(path: "sessions")
     self.recordsURL = recordsDirectory.appending(path: "records.json")
+    self.desktopSessionsDirectory = desktopSessionsDirectory ?? URL.applicationSupportDirectory.appending(path: "Claude/claude-code-sessions")
     self.installation = installation
   }
 
@@ -172,6 +178,32 @@ public final class Workspace {
     }
   }
 
+  /// Reads when each session's last turn ended in the desktop app and whether it was on screen since. Call it every second or so.
+  public func readDesktop() async {
+    let (marks, reader) = await Self.readDesktop(desktopSessions, desktopSessionsDirectory)
+    desktopSessions = reader
+
+    for session in sessionsById.values where session.desktop != marks[session.id] {
+      session.desktop = marks[session.id]
+    }
+  }
+
+  @concurrent
+  private static func readDesktop(_ reader: DesktopSessions, _ directory: URL) async -> ([String: DesktopMarks], DesktopSessions) {
+    var reader = reader
+    let marks = reader.read(directory)
+    return (marks, reader)
+  }
+
+  /// Records that the session is on screen now. Saves only when it was unread.
+  public func markRead(_ session: Session) throws {
+    guard session.isUnread else { return }
+
+    session.readAt = .now
+    records[session.id, default: Record()].readAt = session.readAt
+    try save()
+  }
+
   /// Reads the transcript into the session, leaving its last turn open while another process is busy with it.
   private func read(_ session: Session, from file: URL) -> Task<Void, any Error> {
     let isOpen = session.owner?.isBusy == true
@@ -231,6 +263,7 @@ public final class Workspace {
       guard let self, sessionsById[session.id] != nil else { return }
 
       records[session.id, default: Record()].settings = session.settings
+      records[session.id, default: Record()].turnEndedAt = session.turnEndedAt
       try save()
     }
   }
@@ -252,6 +285,8 @@ public final class Workspace {
       session.isArchived = record?.isArchived ?? false
       session.isPinned = record?.isPinned ?? false
       session.settings = record?.settings ?? SessionSettings()
+      session.readAt = record?.readAt
+      session.turnEndedAt = record?.turnEndedAt
       session.parent = record?.parentId.flatMap { sessionsById[$0] }
       let worktree = Self.worktree(of: session.workingDirectory)
       session.worktree = worktree?.name

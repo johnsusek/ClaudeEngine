@@ -69,11 +69,26 @@ public final class Session: Identifiable {
   public internal(set) var live: LiveSession?
   /// The other process that has this session open. Nil while it runs here or nowhere.
   public internal(set) var owner: SessionOwner?
+  /// When this app last showed the session, from `Workspace.markRead`.
+  public internal(set) var readAt: Date?
+  /// When a turn last ended in a process this app ran.
+  public internal(set) var turnEndedAt: Date?
+  /// The desktop app's view of the session, from `Workspace.readDesktop`. Nil for a session it does not have.
+  public internal(set) var desktop: DesktopMarks?
   /// The read of the transcript from disk, in flight or done. A session started here has nothing to read.
   @ObservationIgnored var historyLoad: Task<Void, any Error>?
   @ObservationIgnored var historyStamp: HistoryStamp?
 
   public var title: String? { appTitle ?? customTitle ?? lastPrompt }
+
+  /// A turn ended, here or in the desktop app, after the session was last shown in either.
+  public var isUnread: Bool {
+    guard let ended = [turnEndedAt, desktop?.turnEndedAt].compactMap(\.self).max() else { return false }
+
+    guard let seen = [readAt, desktop?.seenUntil].compactMap(\.self).max() else { return true }
+
+    return ended > seen
+  }
 
   init(id: String, workingDirectory: URL, updatedAt: Date) {
     self.id = id
