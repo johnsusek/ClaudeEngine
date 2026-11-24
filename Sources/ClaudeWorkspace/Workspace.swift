@@ -82,7 +82,7 @@ public final class Workspace {
     var options = launchOptions(for: session, configure)
     options.sessionId = session.id
     session.live = makeLive(options, session)
-    session.historyLoaded = true
+    session.historyLoad = Task {}
     sessionsById[session.id] = session
 
     if parent != nil || settings != SessionSettings() {
@@ -127,10 +127,22 @@ public final class Workspace {
   }
 
   /// Reads the session's transcript from disk the first time it is called. `open` calls it before resuming.
+  /// A caller that comes while the read is in flight waits for it, so a later read never replaces turns added since.
   public func loadHistory(_ session: Session) async throws {
-    guard !session.historyLoaded, let file = session.transcriptFile else { return }
-    session.transcript = try await Self.readHistory(file)
-    session.historyLoaded = true
+    if let load = session.historyLoad { return try await load.value }
+
+    guard let file = session.transcriptFile else { return }
+
+    let load = Task { session.transcript = try await Self.readHistory(file) }
+    session.historyLoad = load
+
+    do {
+      try await load.value
+    } catch {
+      // A failed read can be tried again.
+      session.historyLoad = nil
+      throw error
+    }
   }
 
   /// Sets the app's title for a session; nil falls back to the CLI's.

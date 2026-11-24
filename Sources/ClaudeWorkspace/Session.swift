@@ -49,7 +49,8 @@ public final class Session: Identifiable {
   public internal(set) var children: [Session] = []
   /// The attached process, from `Workspace.start` or `Workspace.open`. It stays after the process exits so its exit status and task list stay readable.
   public internal(set) var live: LiveSession?
-  @ObservationIgnored var historyLoaded = false
+  /// The read of the transcript from disk, in flight or done. A session started here has nothing to read.
+  @ObservationIgnored var historyLoad: Task<Void, any Error>?
 
   public var title: String? { appTitle ?? customTitle ?? lastPrompt }
 

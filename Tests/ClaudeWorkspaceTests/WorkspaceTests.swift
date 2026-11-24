@@ -59,6 +59,31 @@ struct WorkspaceTests {
     #expect(workspace.unreadable.isEmpty)
   }
 
+  @Test func historyLoadsOnceAndCanBeRetried() async throws {
+    defer { try? FileManager.default.removeItem(at: root) }
+    try writeTranscript("a", folder: "-tmp-repo", lines: [message(cwd: "/tmp/repo")], age: 0)
+
+    let workspace = try makeWorkspace()
+    try await workspace.reload()
+    let session = try #require(workspace.session("a"))
+    let file = try #require(session.transcriptFile)
+    try (String(contentsOf: file, encoding: .utf8) + "{not json\n").write(to: file, atomically: true, encoding: .utf8)
+
+    await #expect(throws: (any Error).self) { try await workspace.loadHistory(session) }
+
+    try writeTranscript("a", folder: "-tmp-repo", lines: [["type": "user", "uuid": "u1", "turnPosition": ["turnIndex": 1], "message": ["role": "user", "content": "Go"]]], age: 0)
+    let first = Task { try await workspace.loadHistory(session) }
+    let second = Task { try await workspace.loadHistory(session) }
+    try await first.value
+    try await second.value
+    #expect(session.transcript.turns.map { $0.prompt?.text } == ["Go"])
+
+    // Once read, the history is not read again.
+    try writeTranscript("a", folder: "-tmp-repo", lines: [], age: 0)
+    try await workspace.loadHistory(session)
+    #expect(session.transcript.turns.count == 1)
+  }
+
   @Test func recordsSurviveReload() async throws {
     defer { try? FileManager.default.removeItem(at: root) }
     try writeTranscript("a", folder: "-tmp-repo", lines: [message(cwd: "/tmp/repo"), ["type": "custom-title", "customTitle": "From CLI"]], age: 0)
