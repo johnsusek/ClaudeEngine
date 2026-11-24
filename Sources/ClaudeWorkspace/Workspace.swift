@@ -147,6 +147,8 @@ public final class Workspace {
     var options = SessionOptions(workingDirectory: session.workingDirectory)
     options.installation = installation
     options.replayUserMessages = true
+    // The CLI writes `task_summary` and `post_turn_summary` frames only for the desktop app's entrypoint.
+    options.environment["CLAUDE_CODE_ENTRYPOINT"] = "claude-desktop"
     options.model = session.settings.model
     options.effort = session.settings.effort
     options.permissionMode = session.settings.permissionMode
