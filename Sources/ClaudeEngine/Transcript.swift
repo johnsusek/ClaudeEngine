@@ -23,7 +23,7 @@ public struct LineDelta: Sendable, Hashable {
   }
 }
 
-/// An Edit or Write tool output's `structuredPatch` as diff lines, with a hunk header before each hunk when there are several.
+/// An Edit or Write tool output's `structuredPatch` as diff lines, with a hunk header before each hunk, which gives the hunk's line numbers.
 /// A created file has an empty patch, so its content's lines come back as added lines. Nil for output with no patch.
 public func patchLines(_ output: JSONValue?) -> [String]? {
   guard let hunks = output?["structuredPatch"]?.array else { return nil }
@@ -39,7 +39,7 @@ public func patchLines(_ output: JSONValue?) -> [String]? {
 
   return hunks.flatMap { hunk in
     let lines = hunk["lines"]?.array?.compactMap(\.string) ?? []
-    guard hunks.count > 1, let oldStart = hunk["oldStart"]?.int, let oldLines = hunk["oldLines"]?.int, let newStart = hunk["newStart"]?.int, let newLines = hunk["newLines"]?.int else { return lines }
+    guard let oldStart = hunk["oldStart"]?.int, let oldLines = hunk["oldLines"]?.int, let newStart = hunk["newStart"]?.int, let newLines = hunk["newLines"]?.int else { return lines }
 
     return ["@@ -\(oldStart),\(oldLines) +\(newStart),\(newLines) @@"] + lines
   }
