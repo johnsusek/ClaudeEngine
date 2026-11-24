@@ -90,6 +90,19 @@ struct SessionTests {
     await session.close()
   }
 
+  @Test func answersAQuestion() async throws {
+    let session = try makeSession { request in .answer([request.questions[0].question: "Full", request.questions[1].question: "Intro, End"], to: request) }
+    var events = session.events.makeAsyncIterator()
+    try await session.start()
+    try await session.send("question")
+    let reply = try #require(await waitFor(&events, toolResultReply))
+
+    #expect(reply["response"]?["behavior"] == "allow")
+    #expect(reply["response"]?["updatedInput"]?["answers"] == ["Which format?": "Full", "Which parts?": "Intro, End"])
+    #expect(reply["response"]?["updatedInput"]?["questions"]?.array?.count == 2)
+    await session.close()
+  }
+
   @Test func denyCanInterrupt() async throws {
     let session = try makeSession { _ in .deny(message: "Not now", interrupt: true) }
     var events = session.events.makeAsyncIterator()

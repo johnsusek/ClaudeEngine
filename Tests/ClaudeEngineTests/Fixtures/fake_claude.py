@@ -125,6 +125,11 @@ def prompt(text):
     pending_permission["plan-1"] = True
     state_changed("requires_action")
     emit({"type": "control_request", "request_id": "plan-1", "request": {"subtype": "can_use_tool", "tool_name": "ExitPlanMode", "input": {"plan": "Step one", "planFilePath": "/tmp/plan.md"}, "tool_use_id": "toolu_1", "requires_user_interaction": True}})
+  elif text == "question":
+    pending_permission["ask-q"] = True
+    state_changed("requires_action")
+    questions = [{"question": "Which format?", "header": "Format", "multiSelect": False, "options": [{"label": "Summary", "description": "A few lines"}, {"label": "Full", "description": "Everything"}]}, {"question": "Which parts?", "header": "Parts", "multiSelect": True, "options": [{"label": "Intro", "description": ""}, {"label": "End", "description": ""}]}]
+    emit({"type": "control_request", "request_id": "ask-q", "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": {"questions": questions}, "tool_use_id": "toolu_1", "requires_user_interaction": True}})
   elif text == "withdraw":
     emit({"type": "control_request", "request_id": "perm-2", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "sleep"}, "tool_use_id": "toolu_2"}})
     threading.Timer(0.2, lambda: (emit({"type": "control_cancel_request", "request_id": "perm-2"}), result("withdrawn"))).start()
