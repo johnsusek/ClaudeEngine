@@ -40,6 +40,8 @@ public final class Session: Identifiable {
   /// The title set through `Workspace.rename`, which wins over the CLI's.
   public internal(set) var appTitle: String?
   public internal(set) var isArchived = false
+  /// Kept at the top of a session list.
+  public internal(set) var isPinned = false
   /// The model, effort, permission mode and fast mode picked through `LiveSession`, and the mode the CLI itself moved to.
   public internal(set) var settings = SessionSettings()
   /// The session that started this one as a subsession.

@@ -68,6 +68,7 @@ struct WorkspaceTests {
     let session = try #require(first.session("a"))
     try first.rename(session, to: "Mine")
     try first.setArchived(session, true)
+    try first.setPinned(session, true)
 
     let second = try makeWorkspace()
     try await second.reload()
@@ -75,8 +76,20 @@ struct WorkspaceTests {
 
     #expect(reloaded.title == "Mine")
     #expect(reloaded.isArchived)
+    #expect(reloaded.isPinned)
     try second.rename(reloaded, to: nil)
+    try second.setPinned(reloaded, false)
     #expect(reloaded.title == "From CLI")
+
+    let third = try makeWorkspace()
+    try await third.reload()
+    #expect(third.session("a")?.isPinned == false)
+
+    // A record that was never pinned has no key for it.
+    try #"{"a":{"isArchived":true}}"#.write(to: third.recordsURL, atomically: true, encoding: .utf8)
+    try await third.reload()
+    #expect(third.session("a")?.isPinned == false)
+    #expect(third.session("a")?.isArchived == true)
   }
 
   @Test func subsessionLinksToParentAndRuns() async throws {

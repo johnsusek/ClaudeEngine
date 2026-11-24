@@ -2,7 +2,7 @@ import ClaudeEngine
 import Foundation
 
 /// Every project and session the CLI has on disk, plus what only this app knows about them:
-/// subsession links, titles set here, the archived flag and each session's settings, kept in `records.json`.
+/// subsession links, titles set here, the archived and pinned flags and each session's settings, kept in `records.json`.
 @MainActor @Observable
 public final class Workspace {
   /// Most recently active first.
@@ -21,6 +21,7 @@ public final class Workspace {
     var parentId: String?
     var title: String?
     var isArchived = false
+    var isPinned: Bool?
     var settings: SessionSettings?
   }
 
@@ -141,6 +142,12 @@ public final class Workspace {
     try save()
   }
 
+  public func setPinned(_ session: Session, _ isPinned: Bool) throws {
+    records[session.id, default: Record()].isPinned = isPinned
+    session.isPinned = isPinned
+    try save()
+  }
+
   /// `--resume` restores none of the session's settings, so every launch passes them again.
   /// Fast mode has no flag; `LiveSession.start` turns it on.
   private func launchOptions(for session: Session, _ configure: (inout SessionOptions) -> Void) -> SessionOptions {
@@ -181,6 +188,7 @@ public final class Workspace {
       let record = records[session.id]
       session.appTitle = record?.title
       session.isArchived = record?.isArchived ?? false
+      session.isPinned = record?.isPinned ?? false
       session.settings = record?.settings ?? SessionSettings()
       session.parent = record?.parentId.flatMap { sessionsById[$0] }
       let worktree = Self.worktree(of: session.workingDirectory)
