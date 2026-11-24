@@ -55,6 +55,24 @@ struct HistoryTests {
     #expect(read.status == .completed)
   }
 
+  @Test func messageSentMidTurnIsAPromptItem() throws {
+    let file = FileManager.default.temporaryDirectory.appending(path: "claude-history-\(UUID().uuidString).jsonl")
+    defer { try? FileManager.default.removeItem(at: file) }
+
+    try write([
+      ["type": "user", "uuid": "u1", "turnPosition": ["turnIndex": 1], "turnOrigin": "human", "message": ["role": "user", "content": "Pick a color"]],
+      assistant("m1", ["type": "text", "text": "Which one?"]),
+      ["type": "attachment", "uuid": "q1", "attachment": ["type": "queued_command", "prompt": "Make it violet", "humanTurn": true, "commandMode": "prompt"]],
+      ["type": "attachment", "uuid": "q2", "attachment": ["type": "queued_command", "prompt": "<task-notification>done</task-notification>", "commandMode": "task-notification"]],
+      assistant("m2", ["type": "text", "text": "Violet it is."])
+    ], to: file)
+
+    let transcript = try Transcript(contentsOf: file)
+
+    #expect(transcript.turns.count == 1)
+    #expect(transcript.turns[0].items.map(\.content) == [.text("Which one?"), .prompt([.text("Make it violet")], origin: "human"), .text("Violet it is.")])
+  }
+
   @Test func compactionSummaryIsNotAPrompt() throws {
     let file = FileManager.default.temporaryDirectory.appending(path: "claude-history-\(UUID().uuidString).jsonl")
     defer { try? FileManager.default.removeItem(at: file) }

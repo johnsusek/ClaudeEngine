@@ -97,6 +97,15 @@ extension Transcript {
   /// `opensTurn` marks a main-thread prompt, where the previous turn ends: a line with `turnPosition`, or with `origin` in a file that has no `turnPosition`.
   private static func historyMessage(_ data: Data, parentToolUseId: String?, marksTurns: Bool) throws -> (message: Message, opensTurn: Bool)? {
     let line = try JSONValue(parsing: data)
+
+    // A message the user sent while a turn ran is kept only as an attachment line; it reads as the echo of a prompt taken mid-turn.
+    if let queued = line["attachment"], line["type"]?.string == "attachment", queued["type"]?.string == "queued_command" {
+      guard parentToolUseId == nil, queued["humanTurn"]?.bool == true, let prompt = queued["prompt"] else { return nil }
+
+      let frame: JSONValue = ["type": "user", "message": ["role": "user", "content": prompt], "uuid": line["uuid"] ?? .null, "timestamp": line["timestamp"] ?? .null, "parent_tool_use_id": .null, "isReplay": true, "turnOrigin": "human"]
+      return (try Message.decode(frame, from: try frame.encoded()), false)
+    }
+
     guard var fields = line.object, ["user", "assistant"].contains(line["type"]?.string), line["isMeta"]?.bool != true, line["isCompactSummary"]?.bool != true else { return nil }
     // Older CLIs kept subagent lines in the main file with nothing linking them to their Agent call.
     if parentToolUseId == nil, line["isSidechain"]?.bool == true { return nil }
