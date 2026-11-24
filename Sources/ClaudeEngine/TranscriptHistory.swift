@@ -51,12 +51,14 @@ extension Transcript {
   private static func historyMessages(_ file: URL, parentToolUseId: String?) throws -> [(message: Message, opensTurn: Bool)] {
     let data = try Data(contentsOf: file)
     let lines = lineRanges(data)
+    // CLIs before 2.1.247 wrote no `turnPosition`; their prompts carry `origin` instead.
+    let marksTurns = data.range(of: Data(#""turnPosition":"#.utf8)) != nil
     var results = [Result<(message: Message, opensTurn: Bool)?, any Error>](repeating: .success(nil), count: lines.count)
 
     results.withUnsafeMutableBufferPointer { buffer in
       nonisolated(unsafe) let buffer = buffer
       DispatchQueue.concurrentPerform(iterations: lines.count) { index in
-        buffer[index] = Result { try historyMessage(data[lines[index].range], parentToolUseId: parentToolUseId) }
+        buffer[index] = Result { try historyMessage(data[lines[index].range], parentToolUseId: parentToolUseId, marksTurns: marksTurns) }
       }
     }
 
@@ -89,18 +91,22 @@ extension Transcript {
     }
   }
 
-  /// Reshapes a transcript line into the stream-json frame the CLI would have sent. Nil for lines that are not messages.
-  /// `opensTurn` marks a main-thread prompt, where the previous turn ends.
-  private static func historyMessage(_ data: Data, parentToolUseId: String?) throws -> (message: Message, opensTurn: Bool)? {
+  /// Reshapes a transcript line into the stream-json frame the CLI would have sent. Nil for lines that are not messages,
+  /// and for compaction summaries, which the CLI wrote for the model, not the user.
+  /// `opensTurn` marks a main-thread prompt, where the previous turn ends: a line with `turnPosition`, or with `origin` in a file that has no `turnPosition`.
+  private static func historyMessage(_ data: Data, parentToolUseId: String?, marksTurns: Bool) throws -> (message: Message, opensTurn: Bool)? {
     let line = try JSONValue(parsing: data)
-    guard var fields = line.object, ["user", "assistant"].contains(line["type"]?.string), line["isMeta"]?.bool != true else { return nil }
+    guard var fields = line.object, ["user", "assistant"].contains(line["type"]?.string), line["isMeta"]?.bool != true, line["isCompactSummary"]?.bool != true else { return nil }
     // Older CLIs kept subagent lines in the main file with nothing linking them to their Agent call.
     if parentToolUseId == nil, line["isSidechain"]?.bool == true { return nil }
 
-    let opensTurn = parentToolUseId == nil && line["turnPosition"] != nil
+    let origin = line["origin"]?["kind"]?.string
+    let opensTurn = parentToolUseId == nil && line["type"]?.string == "user" && (marksTurns ? line["turnPosition"] != nil : origin != nil)
     fields["parent_tool_use_id"] = parentToolUseId.map(JSONValue.string) ?? .null
     fields["tool_use_result"] = line["toolUseResult"]
     if opensTurn { fields["isReplay"] = true }
+    // Older lines name the origin `task-notification` where `turnOrigin` says `task_notification`.
+    if opensTurn, line["turnOrigin"] == nil, let origin { fields["turnOrigin"] = .string(origin.replacingOccurrences(of: "-", with: "_")) }
 
     let frame = JSONValue.object(fields)
     // Typed models decode from the saved bytes, which already match them on the main thread.

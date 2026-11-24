@@ -55,6 +55,45 @@ struct HistoryTests {
     #expect(read.status == .completed)
   }
 
+  @Test func compactionSummaryIsNotAPrompt() throws {
+    let file = FileManager.default.temporaryDirectory.appending(path: "claude-history-\(UUID().uuidString).jsonl")
+    defer { try? FileManager.default.removeItem(at: file) }
+
+    try write([
+      ["type": "user", "uuid": "u1", "turnPosition": ["turnIndex": 1], "turnOrigin": "human", "message": ["role": "user", "content": "Build it"]],
+      assistant("m1", ["type": "text", "text": "Working."]),
+      ["type": "system", "subtype": "compact_boundary", "uuid": "c1"],
+      ["type": "user", "uuid": "u2", "turnPosition": ["turnIndex": 2], "turnOrigin": "human", "isCompactSummary": true, "message": ["role": "user", "content": "This session is being continued from a previous conversation."]],
+      assistant("m2", ["type": "text", "text": "Done."]),
+      ["type": "user", "uuid": "u3", "turnPosition": ["turnIndex": 3], "turnOrigin": "human", "message": ["role": "user", "content": "Thanks"]]
+    ], to: file)
+
+    let transcript = try Transcript(contentsOf: file)
+
+    #expect(transcript.turns.map { $0.prompt?.text } == ["Build it", "Thanks"])
+    #expect(transcript.turns[0].items.map(\.content) == [.text("Working."), .text("Done.")])
+  }
+
+  /// CLI 2.1.219 to 2.1.246 marked a prompt with `origin` and wrote no `turnPosition`.
+  @Test func splitsTurnsWithoutTurnPosition() throws {
+    let file = FileManager.default.temporaryDirectory.appending(path: "claude-history-\(UUID().uuidString).jsonl")
+    defer { try? FileManager.default.removeItem(at: file) }
+
+    try write([
+      ["type": "user", "uuid": "u1", "promptId": "p1", "origin": ["kind": "human"], "message": ["role": "user", "content": "Look around"]],
+      assistant("m1", ["type": "text", "text": "Looked."]),
+      ["type": "user", "uuid": "u2", "promptId": "p1", "message": ["role": "user", "content": [["type": "text", "text": "[Request interrupted by user]"]]]],
+      ["type": "user", "uuid": "u3", "promptId": "p2", "origin": ["kind": "task-notification"], "message": ["role": "user", "content": "<task-notification>done</task-notification>"]],
+      assistant("m2", ["type": "text", "text": "Noted."])
+    ], to: file)
+
+    let transcript = try Transcript(contentsOf: file)
+
+    #expect(transcript.turns.map { $0.prompt?.text } == ["Look around", "<task-notification>done</task-notification>"])
+    #expect(transcript.turns.map(\.origin) == ["human", "task_notification"])
+    #expect(transcript.turns.map(\.items.count) == [1, 1])
+  }
+
   @Test func undecodableLineNamesItsPosition() throws {
     let file = FileManager.default.temporaryDirectory.appending(path: "claude-history-\(UUID().uuidString).jsonl")
     defer { try? FileManager.default.removeItem(at: file) }
