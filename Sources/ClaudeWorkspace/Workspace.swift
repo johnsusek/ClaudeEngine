@@ -25,7 +25,7 @@ public final class Workspace {
     var parentId: String?
     var title: String?
     var isArchived = false
-    var isPinned: Bool?
+    var isPinned = false
     var settings: SessionSettings?
   }
 

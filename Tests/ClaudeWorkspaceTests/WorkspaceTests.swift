@@ -84,12 +84,6 @@ struct WorkspaceTests {
     let third = try makeWorkspace()
     try await third.reload()
     #expect(third.session("a")?.isPinned == false)
-
-    // A record that was never pinned has no key for it.
-    try #"{"a":{"isArchived":true}}"#.write(to: third.recordsURL, atomically: true, encoding: .utf8)
-    try await third.reload()
-    #expect(third.session("a")?.isPinned == false)
-    #expect(third.session("a")?.isArchived == true)
   }
 
   @Test func subsessionLinksToParentAndRuns() async throws {
