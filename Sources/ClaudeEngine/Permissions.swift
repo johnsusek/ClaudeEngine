@@ -174,6 +174,18 @@ public struct PermissionRequest: Sendable {
     return PlanProposal(text: input["plan"]?.string ?? "", filePath: input["planFilePath"]?.string)
   }
 
+  /// The questions when the tool is AskUserQuestion, in the order asked. Empty for other tools.
+  public var questions: [UserQuestion] {
+    guard toolName == "AskUserQuestion" else { return [] }
+
+    return (input["questions"]?.array ?? []).compactMap { item in
+      guard let text = item["question"]?.string else { return nil }
+
+      let options = (item["options"]?.array ?? []).compactMap { option in option["label"]?.string.map { UserQuestion.Option(label: $0, description: option["description"]?.string) } }
+      return UserQuestion(question: text, header: item["header"]?.string, options: options, multiSelect: item["multiSelect"]?.bool ?? false)
+    }
+  }
+
   init(requestId: String, request: JSONValue) throws {
     guard let toolName = request["tool_name"]?.string else { throw EngineError.invalidResponse("can_use_tool without tool_name") }
     self.requestId = requestId
@@ -229,6 +241,20 @@ public struct WorkflowProposal: Sendable, Hashable {
   public let description: String?
 }
 
+/// One question of an AskUserQuestion request, with the options Claude offered.
+public struct UserQuestion: Sendable, Hashable {
+  public struct Option: Sendable, Hashable {
+    public let label: String
+    public let description: String?
+  }
+
+  public let question: String
+  /// A short label for the question, at most 12 characters.
+  public let header: String?
+  public let options: [Option]
+  public let multiSelect: Bool
+}
+
 public struct PlanProposal: Sendable, Hashable {
   public let text: String
   public let filePath: String?
@@ -238,6 +264,14 @@ extension PermissionDecision {
   /// Approves an ExitPlanMode request and leaves plan mode for `mode`.
   public static func approvePlan(continuingIn mode: PermissionMode = .default) -> PermissionDecision {
     .allow(updatedPermissions: [.setMode(mode, destination: .session)])
+  }
+
+  /// Answers an AskUserQuestion request. `answers` maps a question's text to the picked option's label,
+  /// several labels joined with ", ", or the user's own words. The CLI needs the original questions passed back with them.
+  public static func answer(_ answers: [String: String], to request: PermissionRequest) -> PermissionDecision {
+    var input = request.input.object ?? [:]
+    input["answers"] = .object(answers.mapValues(JSONValue.string))
+    return .allow(updatedInput: .object(input))
   }
 
   /// Keeps Claude in plan mode with feedback to revise the plan.

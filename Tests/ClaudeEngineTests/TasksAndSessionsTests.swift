@@ -18,6 +18,29 @@ struct WorkflowProposalTests {
   }
 }
 
+struct UserQuestionTests {
+  @Test func readsQuestionsAndSendsAnswersBack() throws {
+    let questions: JSONValue = [
+      ["question": "Which format?", "header": "Format", "multiSelect": false, "options": [["label": "Summary", "description": "Short"], ["label": "Full"]]],
+      ["question": "Which sections?", "multiSelect": true, "options": [["label": "Intro"], ["label": "End"]]]
+    ]
+    let request = try PermissionRequest(requestId: "r", request: ["tool_name": "AskUserQuestion", "input": ["questions": questions], "tool_use_id": "toolu_1"])
+
+    #expect(request.questions.map(\.question) == ["Which format?", "Which sections?"])
+    #expect(request.questions[0].header == "Format")
+    #expect(request.questions[0].options == [UserQuestion.Option(label: "Summary", description: "Short"), UserQuestion.Option(label: "Full", description: nil)])
+    #expect(request.questions.map(\.multiSelect) == [false, true])
+    #expect(try PermissionRequest(requestId: "r", request: ["tool_name": "Bash", "input": ["questions": questions]]).questions.isEmpty)
+
+    let reply = try PermissionDecision.answer(["Which format?": "Summary", "Which sections?": "Intro, End"], to: request).json(for: request)
+
+    #expect(reply["behavior"] == "allow")
+    #expect(reply["toolUseID"] == "toolu_1")
+    #expect(reply["updatedInput"]?["questions"] == questions)
+    #expect(reply["updatedInput"]?["answers"] == ["Which format?": "Summary", "Which sections?": "Intro, End"])
+  }
+}
+
 extension SessionTests {
   @Test func rulesHooksAndTaskControls() async throws {
     let session = try makeSession()
