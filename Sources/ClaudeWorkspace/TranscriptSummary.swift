@@ -42,9 +42,16 @@ struct TranscriptSummary: Sendable {
       gitBranch: head.gitBranch,
       createdAt: head.timestamp.flatMap { try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse($0) },
       updatedAt: try url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate ?? .distantPast,
-      customTitle: tail.first { $0.type == "custom-title" }?.customTitle,
+      // A long transcript can push its title line out of the tail; the CLI also keeps the title beside the transcript.
+      customTitle: tail.first { $0.type == "custom-title" }?.customTitle ?? sidecarTitle(of: url),
       lastPrompt: tail.first { $0.type == "last-prompt" }?.lastPrompt
     )
+  }
+
+  /// The title in `<session id>/custom-title.json`, which newer CLIs write next to the transcript.
+  private static func sidecarTitle(of url: URL) -> String? {
+    let file = url.deletingPathExtension().appending(path: "custom-title.json")
+    return (try? JSONDecoder().decode(TailLine.self, from: Data(contentsOf: file)))?.customTitle
   }
 
   /// Reads whole lines from the start until one decodes and passes `match`. Lines can be megabytes, so chunks accumulate.

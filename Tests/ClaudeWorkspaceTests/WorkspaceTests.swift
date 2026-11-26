@@ -128,6 +128,26 @@ struct WorkspaceTests {
     #expect(session.owner == nil)
   }
 
+  @Test func addsASessionAnotherProcessStarts() async throws {
+    defer { try? FileManager.default.removeItem(at: root) }
+    try writeTranscript("a", folder: "-tmp-repo", lines: [message(cwd: "/tmp/repo")], age: 60)
+
+    let workspace = try makeWorkspace()
+    try await workspace.reload()
+    try FileManager.default.createDirectory(at: sessionsDirectory, withIntermediateDirectories: true)
+    try #"{"pid":\#(getpid()),"sessionId":"b","status":"idle"}"#.write(to: sessionsDirectory.appending(path: "\(getpid()).json"), atomically: true, encoding: .utf8)
+
+    // Registered before its first message, so there is no transcript to show yet.
+    await workspace.readOwners()
+    #expect(workspace.session("b") == nil)
+
+    try writeTranscript("b", folder: "-tmp-repo", lines: [message(cwd: "/tmp/repo")], age: 0)
+    await workspace.readOwners()
+    let session = try #require(workspace.session("b"))
+    #expect(workspace.projects.first?.sessions.map(\.id) == ["b", "a"])
+    #expect(session.owner?.pid == getpid())
+  }
+
   /// Writes a desktop app session file; times are seconds before now.
   func writeDesktop(_ id: String, focused: TimeInterval?, turnEnded: TimeInterval?) throws {
     let folder = desktopDirectory.appending(path: "account/org")

@@ -58,15 +58,7 @@ public final class Workspace {
 
     for summary in summaries {
       seen.insert(summary.id)
-      let session = sessionsById[summary.id] ?? Session(id: summary.id, workingDirectory: summary.workingDirectory, updatedAt: summary.updatedAt)
-      session.transcriptFile = summary.file
-      session.workingDirectory = summary.workingDirectory
-      session.gitBranch = summary.gitBranch
-      session.createdAt = summary.createdAt
-      session.updatedAt = summary.updatedAt
-      session.customTitle = summary.customTitle
-      session.lastPrompt = summary.lastPrompt
-      sessionsById[summary.id] = session
+      apply(summary)
     }
 
     // A session started here has no transcript until its first turn, so live ones stay until `close` drops them.
@@ -81,6 +73,18 @@ public final class Workspace {
     }
 
     rebuild()
+  }
+
+  private func apply(_ summary: TranscriptSummary) {
+    let session = sessionsById[summary.id] ?? Session(id: summary.id, workingDirectory: summary.workingDirectory, updatedAt: summary.updatedAt)
+    session.transcriptFile = summary.file
+    session.workingDirectory = summary.workingDirectory
+    session.gitBranch = summary.gitBranch
+    session.createdAt = summary.createdAt
+    session.updatedAt = summary.updatedAt
+    session.customTitle = summary.customTitle
+    session.lastPrompt = summary.lastPrompt
+    sessionsById[summary.id] = session
   }
 
   /// Starts a new session in `directory`, as a subsession of `parent` when given, with `settings` as its first picks.
@@ -154,10 +158,22 @@ public final class Workspace {
     }
   }
 
-  /// Marks the sessions another process has open, and re-reads the history of each one already read here whose transcript changed,
-  /// or whose process went idle, busy or away. Call it every second or so.
+  /// Adds the sessions other processes started since the last scan, marks the sessions another process has open,
+  /// and re-reads the history of each one already read here whose transcript changed, or whose process went idle, busy or away.
+  /// Call it every second or so.
   public func readOwners() async {
     let owners = await Self.owners(in: sessionsDirectory)
+    let unknown = owners.keys.filter { sessionsById[$0] == nil }
+
+    // A new session has no transcript until its first message, so it is looked for again on each call until one appears.
+    if !unknown.isEmpty {
+      let summaries = await Self.summaries(of: unknown, in: projectsDirectory).filter { sessionsById[$0.id] == nil }
+
+      if !summaries.isEmpty {
+        summaries.forEach(apply)
+        rebuild()
+      }
+    }
 
     for session in sessionsById.values {
       let wasOwned = session.owner != nil
@@ -171,10 +187,13 @@ public final class Workspace {
       // A read still in flight finishes first, so two reads never race.
       _ = try? await load.value
 
-      guard session.live?.isRunning != true, Self.stamp(file, leavesTurnOpen: session.owner?.isBusy == true) != session.historyStamp else { continue }
+      guard session.live?.isRunning != true, Self.stamp(file, of: session) != session.historyStamp else { continue }
 
       // A line caught half written fails to parse; the last good read stays for `open`, and the next call tries again.
       if (try? await read(session, from: file).value) == nil { session.historyLoad = load }
+
+      // The other process can rename the session while it runs.
+      if let summary = try? TranscriptSummary.read(file) { apply(summary) }
     }
   }
 
@@ -207,9 +226,9 @@ public final class Workspace {
   /// Reads the transcript into the session, leaving its last turn open while another process is busy with it.
   private func read(_ session: Session, from file: URL) -> Task<Void, any Error> {
     let isOpen = session.owner?.isBusy == true
-    let stamp = Self.stamp(file, leavesTurnOpen: isOpen)
+    let stamp = Self.stamp(file, of: session)
     let load = Task {
-      session.transcript = try await Self.readHistory(file, leavesLastTurnOpen: isOpen)
+      session.transcript = try await Self.readHistory(file, leavesLastTurnOpen: isOpen, keepsAgentsActive: session.owner != nil)
       session.historyStamp = stamp
     }
 
@@ -217,9 +236,9 @@ public final class Workspace {
     return load
   }
 
-  private static func stamp(_ file: URL, leavesTurnOpen: Bool) -> HistoryStamp {
+  private static func stamp(_ file: URL, of session: Session) -> HistoryStamp {
     let attributes = try? FileManager.default.attributesOfItem(atPath: file.path)
-    return HistoryStamp(modified: attributes?[.modificationDate] as? Date, size: (attributes?[.size] as? NSNumber)?.intValue, leavesTurnOpen: leavesTurnOpen)
+    return HistoryStamp(modified: attributes?[.modificationDate] as? Date, size: (attributes?[.size] as? NSNumber)?.intValue, leavesTurnOpen: session.owner?.isBusy == true, isOwned: session.owner != nil)
   }
 
   /// Sets the app's title for a session; nil falls back to the CLI's.
@@ -321,7 +340,7 @@ public final class Workspace {
   }
 
   @concurrent
-  private static func readHistory(_ file: URL, leavesLastTurnOpen: Bool) async throws -> Transcript { try Transcript(contentsOf: file, leavesLastTurnOpen: leavesLastTurnOpen) }
+  private static func readHistory(_ file: URL, leavesLastTurnOpen: Bool, keepsAgentsActive: Bool) async throws -> Transcript { try Transcript(contentsOf: file, leavesLastTurnOpen: leavesLastTurnOpen, keepsAgentsActive: keepsAgentsActive) }
 
   /// The sessions running CLIs have registered, by session id. A process that crashed leaves its file behind, so only live pids count.
   @concurrent
@@ -343,6 +362,13 @@ public final class Workspace {
     }
 
     return owners
+  }
+
+  /// The summaries of the given sessions' transcripts, for those that have one yet.
+  @concurrent
+  private static func summaries(of ids: [String], in directory: URL) async -> [TranscriptSummary] {
+    let folders = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+    return ids.compactMap { id in folders.lazy.map { $0.appending(path: "\(id).jsonl") }.first { FileManager.default.fileExists(atPath: $0.path) } }.compactMap { try? TranscriptSummary.read($0) }
   }
 
   @concurrent

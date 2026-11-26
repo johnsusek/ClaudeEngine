@@ -34,6 +34,7 @@ struct HistoryStamp: Equatable {
   var modified: Date?
   var size: Int?
   var leavesTurnOpen: Bool
+  var isOwned: Bool
 }
 
 /// One Claude conversation, on disk as `<id>.jsonl`, whether or not a process is attached to it.

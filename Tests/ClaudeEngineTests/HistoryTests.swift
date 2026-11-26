@@ -70,7 +70,7 @@ struct HistoryTests {
     let transcript = try Transcript(contentsOf: file)
 
     #expect(transcript.turns.count == 1)
-    #expect(transcript.turns[0].items.map(\.content) == [.text("Which one?"), .prompt([.text("Make it violet")], origin: "human"), .text("Violet it is.")])
+    #expect(transcript.turns[0].items.map(\.content) == [.text("Which one?"), .prompt([.text("Make it violet")], origin: "human"), .prompt([.text("<task-notification>done</task-notification>")], origin: "task_notification"), .text("Violet it is.")])
   }
 
   @Test func compactionSummaryIsNotAPrompt() throws {
@@ -110,6 +110,60 @@ struct HistoryTests {
     #expect(transcript.turns.map { $0.prompt?.text } == ["Look around", "<task-notification>done</task-notification>"])
     #expect(transcript.turns.map(\.origin) == ["human", "task_notification"])
     #expect(transcript.turns.map(\.items.count) == [1, 1])
+  }
+
+  /// A subagent's hand-back is a meta line that opens a turn; the stop hooks' summary ends a turn a busy process still holds.
+  @Test func handBackOpensATurnAndStopHooksEndOne() throws {
+    let file = FileManager.default.temporaryDirectory.appending(path: "claude-history-\(UUID().uuidString).jsonl")
+    defer { try? FileManager.default.removeItem(at: file) }
+
+    try write([
+      ["type": "user", "uuid": "u1", "turnPosition": ["turnIndex": 1], "turnOrigin": "human", "message": ["role": "user", "content": "Spawn"]],
+      assistant("m1", ["type": "text", "text": "Spawned."]),
+      ["type": "system", "subtype": "stop_hook_summary", "uuid": "s1"],
+      ["type": "user", "uuid": "u2", "isMeta": true, "message": ["role": "user", "content": "<system-reminder>tools</system-reminder>"]],
+      ["type": "user", "uuid": "u3", "isMeta": true, "turnPosition": ["turnIndex": 2], "turnOrigin": "peer", "origin": ["kind": "peer", "handback": true], "message": ["role": "user", "content": "<agent-message from=\"x1\">report</agent-message>"]],
+      assistant("m2", ["type": "text", "text": "Got it."]),
+      ["type": "system", "subtype": "stop_hook_summary", "uuid": "s2"]
+    ], to: file)
+
+    let transcript = try Transcript(contentsOf: file, leavesLastTurnOpen: true)
+
+    #expect(transcript.turns.map { $0.prompt?.text } == ["Spawn", "<agent-message from=\"x1\">report</agent-message>"])
+    #expect(transcript.turns.map(\.origin) == ["human", "peer"])
+    #expect(transcript.turns.last?.status != .running)
+  }
+
+  /// The CLI marks an agent finished when it stops, even while background work of its own runs on; its notice says it waits.
+  @Test func agentWaitingOnItsOwnWorkStaysActive() throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "claude-history-\(UUID().uuidString)")
+    let file = folder.appending(path: "s.jsonl")
+    let agents = folder.appending(path: "s/subagents")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try FileManager.default.createDirectory(at: agents, withIntermediateDirectories: true)
+
+    func notice(_ summary: String, turn: Int) -> JSONValue {
+      ["type": "user", "uuid": .string("n\(turn)"), "turnPosition": ["turnIndex": .number(Double(turn))], "turnOrigin": "task_notification", "message": ["role": "user", "content": .string("<task-notification>\n<task-id>x1</task-id>\n<status>completed</status>\n<summary>\(summary)</summary>\n</task-notification>")]]
+    }
+
+    let opening: [JSONValue] = [
+      ["type": "user", "uuid": "u1", "turnPosition": ["turnIndex": 1], "turnOrigin": "human", "message": ["role": "user", "content": "Spawn"]],
+      assistant("m1", ["type": "tool_use", "id": "a1", "name": "Agent", "input": ["description": "Wait"]]),
+      ["type": "user", "uuid": "r1", "message": ["role": "user", "content": [["type": "tool_result", "tool_use_id": "a1", "content": "launched"]]], "toolUseResult": ["status": "async_launched", "agentId": "x1"]],
+      notice("Agent \"Wait\" is waiting on its own background work", turn: 2)
+    ]
+    try write([assistant("s1", ["type": "text", "text": "Waiting."])], to: agents.appending(path: "agent-x1.jsonl"))
+    try Data(#"{"toolUseId":"a1","spawnDepth":1,"finished":true}"#.utf8).write(to: agents.appending(path: "agent-x1.meta.json"))
+
+    try write(opening, to: file)
+    #expect(try Transcript(contentsOf: file, keepsAgentsActive: true).task("a1")?.status.isActive == true)
+
+    try write(opening + [notice("Agent \"Wait\" finished", turn: 3)], to: file)
+    #expect(try Transcript(contentsOf: file, keepsAgentsActive: true).task("a1")?.status == .completed)
+
+    let handback: JSONValue = ["type": "user", "uuid": "h1", "isMeta": true, "turnPosition": ["turnIndex": 3], "turnOrigin": "peer", "origin": ["kind": "peer", "handback": true], "message": ["role": "user", "content": "<agent-message from=\"x1\">Done.</agent-message>"]]
+    try write(opening + [handback], to: file)
+    #expect(try Transcript(contentsOf: file, keepsAgentsActive: true).task("a1")?.status == .completed)
   }
 
   @Test func undecodableLineNamesItsPosition() throws {

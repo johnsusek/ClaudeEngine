@@ -14,17 +14,36 @@ extension Transcript {
   /// frames, so only agents appear in `tasks`. An agent the files do not mark finished reads as stopped. Lines from rewound branches stay in, in file order,
   /// because the `parentUuid` chain also branches at parallel tool calls.
   /// `leavesLastTurnOpen` is for a file another process is still writing mid-turn: its last turn stays running and its agents active.
-  public init(contentsOf sessionFile: URL, leavesLastTurnOpen: Bool = false) throws {
+  /// `keepsAgentsActive` is for a file a live process holds between turns, whose background agents can outlast the turn that started them.
+  public init(contentsOf sessionFile: URL, leavesLastTurnOpen: Bool = false, keepsAgentsActive: Bool = false) throws {
     self.init()
     // Otherwise whatever the files leave active was cut off; no process is running it now.
-    defer { if !leavesLastTurnOpen { stopActiveTasks() } }
+    defer { if !leavesLastTurnOpen, !keepsAgentsActive { stopActiveTasks() } }
+
+    var stopped = false
+    // Agents whose latest notice says they stopped while background work of their own still runs. Their files call them finished,
+    // but they report again when that work ends.
+    var waiting: Set<String> = []
 
     for entry in try Self.historyMessages(sessionFile, parentToolUseId: nil) {
       if entry.opensTurn { endTurn() }
-      apply(entry.message)
+
+      if let message = entry.message {
+        apply(message)
+
+        // The agent's hand-back of its report ends the wait too; the notice that follows it is often never delivered.
+        if case .user(let user) = message.kind, let notice = user.content.text.firstMatch(of: /<task-id>([^<]+)<\/task-id>[\s\S]*?<summary>([^<]*)<\/summary>/) {
+          if notice.2.hasSuffix("is waiting on its own background work") { waiting.insert(String(notice.1)) } else { waiting.remove(String(notice.1)) }
+        } else if case .user(let user) = message.kind, let handback = user.content.text.firstMatch(of: /<agent-message from="([^"]+)">/) {
+          waiting.remove(String(handback.1))
+        }
+      }
+
+      stopped = entry.endsTurn
     }
 
-    if !leavesLastTurnOpen { endTurn() }
+    // A turn that reached its stop hooks is over, also while its process stays busy with background agents.
+    if !leavesLastTurnOpen || stopped { endTurn() }
 
     let folder = sessionFile.deletingPathExtension().appending(path: "subagents")
     guard FileManager.default.fileExists(atPath: folder.path) else { return }
@@ -38,9 +57,9 @@ extension Transcript {
     for (file, meta) in agents.sorted(by: { ($0.1?.spawnDepth ?? 0) < ($1.1?.spawnDepth ?? 0) }) {
       guard let toolUseId = meta?.toolUseId else { continue }
 
-      for entry in try Self.historyMessages(file, parentToolUseId: toolUseId) { apply(entry.message) }
+      for entry in try Self.historyMessages(file, parentToolUseId: toolUseId) { entry.message.map { apply($0) } }
 
-      if meta?.finished == true, let index = tasks.firstIndex(where: { $0.id == toolUseId }), tasks[index].status.isActive {
+      if meta?.finished == true, let index = tasks.firstIndex(where: { $0.id == toolUseId }), tasks[index].status.isActive, !waiting.contains(tasks[index].taskId ?? "") {
         tasks[index].status = .completed
         // A background agent's lines are the only dated record of when it finished.
         tasks[index].settleEnd(at: tasks[index].messages.last?.timestamp)
@@ -48,13 +67,20 @@ extension Transcript {
     }
   }
 
+  private struct HistoryEntry {
+    /// Nil for a line that only marks where a turn ended.
+    var message: Message?
+    var opensTurn = false
+    var endsTurn = false
+  }
+
   /// Parses and decodes a transcript's lines in parallel, which is pure per line, and returns the messages in file order.
-  private static func historyMessages(_ file: URL, parentToolUseId: String?) throws -> [(message: Message, opensTurn: Bool)] {
+  private static func historyMessages(_ file: URL, parentToolUseId: String?) throws -> [HistoryEntry] {
     let data = try Data(contentsOf: file)
     let lines = lineRanges(data)
     // CLIs before 2.1.247 wrote no `turnPosition`; their prompts carry `origin` instead.
     let marksTurns = data.range(of: Data(#""turnPosition":"#.utf8)) != nil
-    var results = [Result<(message: Message, opensTurn: Bool)?, any Error>](repeating: .success(nil), count: lines.count)
+    var results = [Result<HistoryEntry?, any Error>](repeating: .success(nil), count: lines.count)
 
     results.withUnsafeMutableBufferPointer { buffer in
       nonisolated(unsafe) let buffer = buffer
@@ -95,18 +121,24 @@ extension Transcript {
   /// Reshapes a transcript line into the stream-json frame the CLI would have sent. Nil for lines that are not messages,
   /// and for compaction summaries, which the CLI wrote for the model, not the user.
   /// `opensTurn` marks a main-thread prompt, where the previous turn ends: a line with `turnPosition`, or with `origin` in a file that has no `turnPosition`.
-  private static func historyMessage(_ data: Data, parentToolUseId: String?, marksTurns: Bool) throws -> (message: Message, opensTurn: Bool)? {
+  /// `endsTurn` marks the stop hooks' summary, which the CLI writes when a main-thread turn stops.
+  private static func historyMessage(_ data: Data, parentToolUseId: String?, marksTurns: Bool) throws -> HistoryEntry? {
     let line = try JSONValue(parsing: data)
 
-    // A message the user sent while a turn ran is kept only as an attachment line; it reads as the echo of a prompt taken mid-turn.
-    if let queued = line["attachment"], line["type"]?.string == "attachment", queued["type"]?.string == "queued_command" {
-      guard parentToolUseId == nil, queued["humanTurn"]?.bool == true, let prompt = queued["prompt"] else { return nil }
+    if parentToolUseId == nil, line["type"]?.string == "system", line["subtype"]?.string == "stop_hook_summary" { return HistoryEntry(endsTurn: true) }
 
-      let frame: JSONValue = ["type": "user", "message": ["role": "user", "content": prompt], "uuid": line["uuid"] ?? .null, "timestamp": line["timestamp"] ?? .null, "parent_tool_use_id": .null, "isReplay": true, "turnOrigin": "human"]
-      return (try Message.decode(frame, from: try frame.encoded()), false)
+    // A message the user sent while a turn ran, or a task's notice, is kept only as an attachment line; it reads as the echo of a prompt taken mid-turn.
+    if let queued = line["attachment"], line["type"]?.string == "attachment", queued["type"]?.string == "queued_command" {
+      let isNotice = queued["commandMode"]?.string == "task-notification"
+      guard parentToolUseId == nil, queued["humanTurn"]?.bool == true || isNotice, let prompt = queued["prompt"] else { return nil }
+
+      let frame: JSONValue = ["type": "user", "message": ["role": "user", "content": prompt], "uuid": line["uuid"] ?? .null, "timestamp": line["timestamp"] ?? .null, "parent_tool_use_id": .null, "isReplay": true, "turnOrigin": isNotice ? "task_notification" : "human"]
+      return HistoryEntry(message: try Message.decode(frame, from: try frame.encoded()))
     }
 
-    guard var fields = line.object, ["user", "assistant"].contains(line["type"]?.string), line["isMeta"]?.bool != true, line["isCompactSummary"]?.bool != true else { return nil }
+    // A subagent's hand-back is a meta prompt, but it opens a turn the desktop app shows as a message from that subagent.
+    let isHandback = line["origin"]?["handback"]?.bool == true
+    guard var fields = line.object, ["user", "assistant"].contains(line["type"]?.string), line["isMeta"]?.bool != true || isHandback, line["isCompactSummary"]?.bool != true else { return nil }
     // Older CLIs kept subagent lines in the main file with nothing linking them to their Agent call.
     if parentToolUseId == nil, line["isSidechain"]?.bool == true { return nil }
 
@@ -121,6 +153,6 @@ extension Transcript {
     let frame = JSONValue.object(fields)
     // Typed models decode from the saved bytes, which already match them on the main thread.
     // A subagent's parent id exists only in the reshaped frame, so those lines decode from it.
-    return (try Message.decode(frame, from: parentToolUseId == nil ? data : try frame.encoded()), opensTurn)
+    return HistoryEntry(message: try Message.decode(frame, from: parentToolUseId == nil ? data : try frame.encoded()), opensTurn: opensTurn)
   }
 }
