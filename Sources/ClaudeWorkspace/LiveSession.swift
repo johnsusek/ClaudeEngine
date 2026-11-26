@@ -123,6 +123,7 @@ public final class LiveSession {
   public func send(_ text: String, uuid: String = UUID().uuidString.lowercased()) async throws -> String {
     let sent = try await engine.send(text, uuid: uuid)
     requestTitle(for: text)
+    session?.lastPrompt = text
     return sent
   }
 
@@ -134,7 +135,10 @@ public final class LiveSession {
       return text
     }
 
-    requestTitle(for: texts.joined(separator: "\n\n"))
+    let prompt = texts.joined(separator: "\n\n")
+    requestTitle(for: prompt)
+    // An image-only prompt has no text; an empty `lastPrompt` would read as a title and block the automatic one.
+    if !prompt.isEmpty { session?.lastPrompt = prompt }
     return sent
   }
 
