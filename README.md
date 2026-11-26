@@ -1,6 +1,6 @@
 # ClaudeEngine
 
-A Swift library that runs [Claude Code](https://code.claude.com) as one long-lived process and talks to it over stream-json and the control protocol. It has no UI. A host app builds its own screens on top of it.
+A Swift library that runs [Claude Code](https://code.claude.com) as one long-lived process and talks to it over stream-json and the control protocol. It has no UI. A host app builds its own screens on top of it; [Theseus](https://github.com/johnsusek/Theseus) is one. It is an independent project, not made or endorsed by Anthropic.
 
 Anthropic's Agent SDK exists for TypeScript and Python only. ClaudeEngine speaks the same wire protocol from Swift, so a Mac app can drive the `claude` CLI directly without a Node sidecar.
 
@@ -14,7 +14,7 @@ The control protocol is undocumented and changes between CLI releases. Wire name
 ## Install
 
 ```swift
-.package(url: "<this repository>", branch: "main")
+.package(url: "https://github.com/johnsusek/ClaudeEngine", branch: "main")
 ```
 
 Then add `"ClaudeEngine"` to your target's dependencies, and `"ClaudeWorkspace"` for the app model below.
@@ -164,3 +164,7 @@ CLAUDE_ENGINE_LIVE=1 swift test --filter LiveTests
 ```
 
 `CLAUDE_ENGINE_LIVE=1 swift test --filter LiveWorkspaceTests` scans your real `~/.claude/projects` and loads every history without changing anything, printing how long each step took. It also launches the real CLI once and changes its model, effort and permission mode without running a turn.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
