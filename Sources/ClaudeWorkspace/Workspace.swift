@@ -51,8 +51,11 @@ public final class Workspace {
   /// Rescans the transcripts and reloads `records.json`. Session objects keep their identity across reloads.
   public func reload() async throws {
     records = FileManager.default.fileExists(atPath: recordsURL.path) ? try JSONDecoder().decode([String: Record].self, from: Data(contentsOf: recordsURL)) : [:]
+    let known = Set(sessionsById.keys)
     let (summaries, unreadable, onDisk) = try await Self.scan(projectsDirectory)
     self.unreadable = unreadable
+    // `readOwners` can add a session whose transcript appeared after the scan listed the folders; it stays, with its record.
+    let added = Set(sessionsById.keys).subtracting(known)
 
     var seen = Set<String>()
 
@@ -62,10 +65,10 @@ public final class Workspace {
     }
 
     // A session started here has no transcript until its first turn, so live ones stay until `close` drops them.
-    sessionsById = sessionsById.filter { seen.contains($0.key) || $0.value.live != nil }
+    sessionsById = sessionsById.filter { seen.contains($0.key) || added.contains($0.key) || $0.value.live != nil }
 
     // A session that was given settings and then never ran, in an app that quit without closing it, left a record and no transcript.
-    let kept = records.filter { onDisk.contains($0.key) || sessionsById[$0.key]?.live != nil }
+    let kept = records.filter { onDisk.contains($0.key) || added.contains($0.key) || sessionsById[$0.key]?.live != nil }
 
     if kept.count < records.count {
       records = kept
@@ -183,7 +186,19 @@ public final class Workspace {
 
       if session.owner != owner { session.owner = owner }
 
-      guard owner != nil || wasOwned, let load = session.historyLoad, let file = session.transcriptFile else { continue }
+      guard owner != nil || wasOwned, let file = session.transcriptFile else { continue }
+
+      // A session not read here still follows the other process's activity and renames, which its row and the Updated filter show.
+      guard let load = session.historyLoad else {
+        let stamp = Self.stamp(file, of: session)
+
+        if stamp != session.summaryStamp, let summary = try? TranscriptSummary.read(file) {
+          session.summaryStamp = stamp
+          apply(summary)
+        }
+
+        continue
+      }
 
       // A read still in flight finishes first, so two reads never race.
       _ = try? await load.value
@@ -351,6 +366,8 @@ public final class Workspace {
       let sessionId: String
       let status: String?
       let entrypoint: String?
+      /// Milliseconds since 1970.
+      let startedAt: Double?
     }
 
     let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
@@ -359,10 +376,24 @@ public final class Workspace {
     for file in files where file.pathExtension == "json" {
       guard let entry = try? JSONDecoder().decode(Entry.self, from: Data(contentsOf: file)), kill(entry.pid, 0) == 0 || errno == EPERM else { continue }
 
+      // A crashed CLI's file outlives it, and its pid can later go to an unrelated process, which started after the CLI registered.
+      if let registered = entry.startedAt, let started = startTime(of: entry.pid), started.timeIntervalSince1970 * 1000 > registered + 2000 { continue }
+
       owners[entry.sessionId] = SessionOwner(pid: entry.pid, status: entry.status ?? "idle", entrypoint: entry.entrypoint)
     }
 
     return owners
+  }
+
+  /// When the process with `pid` started, or nil when it cannot be read.
+  private nonisolated static func startTime(of pid: Int32) -> Date? {
+    var info = kinfo_proc()
+    var size = MemoryLayout<kinfo_proc>.stride
+    var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+    guard sysctl(&mib, u_int(mib.count), &info, &size, nil, 0) == 0, size > 0 else { return nil }
+
+    let start = info.kp_proc.p_un.__p_starttime
+    return Date(timeIntervalSince1970: Double(start.tv_sec) + Double(start.tv_usec) / 1_000_000)
   }
 
   /// The summaries of the given sessions' transcripts, for those that have one yet.
