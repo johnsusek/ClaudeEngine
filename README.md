@@ -1,3 +1,5 @@
+<img src="icon.svg" width="120" alt="ClaudeEngine icon">
+
 # ClaudeEngine
 
 A Swift library that runs [Claude Code](https://code.claude.com) as one long-lived process and talks to it over stream-json and the control protocol. It has no UI. A host app builds its own screens on top of it; [Theseus](https://github.com/johnsusek/Theseus) is one. It is an independent project, not made or endorsed by Anthropic.
