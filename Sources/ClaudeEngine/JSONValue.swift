@@ -28,6 +28,53 @@ public enum JSONValue: Sendable, Hashable {
     self.init(foundation: try JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed))
   }
 
+  /// The JSON text with every unpaired UTF-16 surrogate escape (`\ud83d` without its low half, or a stray low half) replaced by `\ufffd`,
+  /// or nil when it has none. Node writes lone surrogates this way when it cuts a string through an emoji, and Foundation's parsers reject them.
+  public static func repairingLoneSurrogates(_ data: Data) -> Data? {
+    let backslash = UInt8(ascii: "\\")
+    let bytes = [UInt8](data)
+    guard bytes.contains(backslash) else { return nil }
+
+    func unit(at index: Int) -> UInt16? {
+      guard index + 5 < bytes.count, bytes[index] == backslash, bytes[index + 1] == UInt8(ascii: "u") else { return nil }
+      return UInt16(String(decoding: bytes[index + 2..<index + 6], as: UTF8.self), radix: 16)
+    }
+
+    var repaired: [UInt8] = []
+    repaired.reserveCapacity(bytes.count)
+    var changed = false
+    var index = 0
+
+    while index < bytes.count {
+      guard bytes[index] == backslash, index + 1 < bytes.count else {
+        repaired.append(bytes[index])
+        index += 1
+        continue
+      }
+
+      // Any other escape, `\\` included, passes through whole so its second byte never starts an escape.
+      guard let code = unit(at: index) else {
+        repaired.append(contentsOf: bytes[index...index + 1])
+        index += 2
+        continue
+      }
+
+      if (0xD800...0xDBFF).contains(code), let low = unit(at: index + 6), (0xDC00...0xDFFF).contains(low) {
+        repaired.append(contentsOf: bytes[index..<index + 12])
+        index += 12
+      } else if (0xD800...0xDFFF).contains(code) {
+        repaired.append(contentsOf: Array(#"\ufffd"#.utf8))
+        index += 6
+        changed = true
+      } else {
+        repaired.append(contentsOf: bytes[index..<index + 6])
+        index += 6
+      }
+    }
+
+    return changed ? Data(repaired) : nil
+  }
+
   private init(foundation value: Any) {
     switch value {
     case let number as NSNumber where CFGetTypeID(number) == CFBooleanGetTypeID(): self = .bool(number.boolValue)

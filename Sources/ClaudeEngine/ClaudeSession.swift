@@ -330,13 +330,20 @@ public actor ClaudeSession {
   // MARK: - Inbound
 
   private func receive(_ line: Data) {
+    var line = line
     let frame: JSONValue
 
     do {
       frame = try JSONValue(parsing: line)
     } catch {
-      eventSink.yield(.protocolError("Invalid JSON: \(error)", frame: String(decoding: line, as: UTF8.self)))
-      return
+      // A frame with a lone surrogate would otherwise be lost, leaving its tool call running or its control request unanswered.
+      guard let repaired = JSONValue.repairingLoneSurrogates(line), let parsed = try? JSONValue(parsing: repaired) else {
+        eventSink.yield(.protocolError("Invalid JSON: \(error)", frame: String(decoding: line, as: UTF8.self)))
+        return
+      }
+
+      line = repaired
+      frame = parsed
     }
 
     switch frame["type"]?.string {

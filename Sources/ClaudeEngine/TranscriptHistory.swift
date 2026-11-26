@@ -122,8 +122,20 @@ extension Transcript {
   /// and for compaction summaries, which the CLI wrote for the model, not the user.
   /// `opensTurn` marks a main-thread prompt, where the previous turn ends: a line with `turnPosition`, or with `origin` in a file that has no `turnPosition`.
   /// `endsTurn` marks the stop hooks' summary, which the CLI writes when a main-thread turn stops.
+  /// A line that is not JSON even after repairing lone surrogates is skipped, as the CLI skips it: one cut off while another process
+  /// is still writing it, or the fragment a crash left behind, which the next resume's first line then runs into.
   private static func historyMessage(_ data: Data, parentToolUseId: String?, marksTurns: Bool) throws -> HistoryEntry? {
-    let line = try JSONValue(parsing: data)
+    var data = data
+    let line: JSONValue
+
+    if let parsed = try? JSONValue(parsing: data) {
+      line = parsed
+    } else {
+      guard let repaired = JSONValue.repairingLoneSurrogates(data), let parsed = try? JSONValue(parsing: repaired) else { return nil }
+
+      data = repaired
+      line = parsed
+    }
 
     if parentToolUseId == nil, line["type"]?.string == "system", line["subtype"]?.string == "stop_hook_summary" { return HistoryEntry(endsTurn: true) }
 

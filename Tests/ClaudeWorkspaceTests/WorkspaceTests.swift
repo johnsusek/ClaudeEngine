@@ -87,7 +87,7 @@ struct WorkspaceTests {
     try await workspace.reload()
     let session = try #require(workspace.session("a"))
     let file = try #require(session.transcriptFile)
-    try (String(contentsOf: file, encoding: .utf8) + "{not json\n").write(to: file, atomically: true, encoding: .utf8)
+    try (String(contentsOf: file, encoding: .utf8) + #"{"type":"assistant","message":"not an object"}"# + "\n").write(to: file, atomically: true, encoding: .utf8)
 
     await #expect(throws: (any Error).self) { try await workspace.loadHistory(session) }
 

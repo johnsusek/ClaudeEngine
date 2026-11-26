@@ -166,6 +166,22 @@ struct HistoryTests {
     #expect(try Transcript(contentsOf: file, keepsAgentsActive: true).task("a1")?.status == .completed)
   }
 
+  @Test func skipsCutOffLinesAndRepairsLoneSurrogates() throws {
+    let file = FileManager.default.temporaryDirectory.appending(path: "claude-history-\(UUID().uuidString).jsonl")
+    defer { try? FileManager.default.removeItem(at: file) }
+    let lines = [
+      #"{"type":"user","uuid":"u1","message":{"role":"user","content":"cut \ud83d"}}"#,
+      #"{"type":"user","uuid":"u2","message":{"role":"user","content":"pair \ud83d\ude00, escaped \\ud83d"}}"#,
+      #"{"type":"user","uuid":"u3","message":{"role":"user","con"#
+    ]
+    try Data(lines.joined(separator: "\n").utf8).write(to: file)
+
+    let transcript = try Transcript(contentsOf: file)
+    #expect(transcript.messages.count == 2)
+    #expect(JSONValue.repairingLoneSurrogates(Data(lines[1].utf8)) == nil)
+    #expect(JSONValue.repairingLoneSurrogates(Data(#""a\udc00\ud83d""#.utf8)) == Data(#""a\ufffd\ufffd""#.utf8))
+  }
+
   @Test func undecodableLineNamesItsPosition() throws {
     let file = FileManager.default.temporaryDirectory.appending(path: "claude-history-\(UUID().uuidString).jsonl")
     defer { try? FileManager.default.removeItem(at: file) }
