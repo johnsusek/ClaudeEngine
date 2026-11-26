@@ -56,6 +56,8 @@ public final class Session: Identifiable {
   /// The title the CLI saved, from `/rename` or its own naming.
   public internal(set) var customTitle: String?
   public internal(set) var lastPrompt: String?
+  /// The last turn's `wrap_up` recap, else its last reply. Nil before any reply.
+  public internal(set) var closing: String?
   /// The title set through `Workspace.rename`, which wins over the CLI's.
   public internal(set) var appTitle: String?
   public internal(set) var isArchived = false

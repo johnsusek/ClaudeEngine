@@ -84,6 +84,7 @@ public final class Workspace {
     session.updatedAt = summary.updatedAt
     session.customTitle = summary.customTitle
     session.lastPrompt = summary.lastPrompt
+    session.closing = summary.closing
     sessionsById[summary.id] = session
   }
 

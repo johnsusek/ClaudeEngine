@@ -1,3 +1,4 @@
+import ClaudeEngine
 import Foundation
 
 /// What the session list needs from one `<session id>.jsonl`, read from its first message line and its last 64 KB.
@@ -10,6 +11,8 @@ struct TranscriptSummary: Sendable {
   let updatedAt: Date
   let customTitle: String?
   let lastPrompt: String?
+  /// The newest `wrap_up` recap in the tail, else the newest reply.
+  let closing: String?
 
   private struct HeadLine: Decodable {
     let cwd: String?
@@ -21,6 +24,7 @@ struct TranscriptSummary: Sendable {
     let type: String?
     let customTitle: String?
     let lastPrompt: String?
+    let isSidechain: Bool?
   }
 
   private static let chunkSize = 65_536
@@ -33,7 +37,9 @@ struct TranscriptSummary: Sendable {
     guard let head = try firstLine(in: handle, where: { $0.cwd != nil }), let cwd = head.cwd else { return nil }
     let size = try handle.seekToEnd()
     try handle.seek(toOffset: size > UInt64(chunkSize) ? size - UInt64(chunkSize) : 0)
-    let tail = (try handle.readToEnd() ?? Data()).split(separator: UInt8(ascii: "\n")).reversed().compactMap { try? JSONDecoder().decode(TailLine.self, from: Data($0)) }
+    let lines = (try handle.readToEnd() ?? Data()).split(separator: UInt8(ascii: "\n")).reversed().compactMap { line in (try? JSONDecoder().decode(TailLine.self, from: Data(line))).map { (data: Data(line), line: $0) } }
+    let tail = lines.map(\.line)
+    let replies = lines.lazy.filter { $0.line.type == "assistant" && $0.line.isSidechain != true }.compactMap { try? JSONDecoder().decode(AssistantMessage.self, from: $0.data).message.content }
 
     return TranscriptSummary(
       id: url.deletingPathExtension().lastPathComponent,
@@ -44,8 +50,24 @@ struct TranscriptSummary: Sendable {
       updatedAt: try url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate ?? .distantPast,
       // A long transcript can push its title line out of the tail; the CLI also keeps the title beside the transcript.
       customTitle: tail.first { $0.type == "custom-title" }?.customTitle ?? sidecarTitle(of: url),
-      lastPrompt: tail.first { $0.type == "last-prompt" }?.lastPrompt
+      lastPrompt: tail.first { $0.type == "last-prompt" }?.lastPrompt,
+      closing: closing(of: replies)
     )
+  }
+
+  /// The newest `wrap_up` recap, Theseus's or the desktop app's, else the newest reply text. `contents` runs newest first.
+  static func closing(of contents: some Sequence<[ContentBlock]>) -> String? {
+    var reply: String?
+
+    for content in contents {
+      for block in content.reversed() {
+        if case .toolUse(_, let name, let input) = block, name.hasSuffix("__wrap_up"), let recap = input["recap"]?.string, !recap.isEmpty { return recap }
+
+        if reply == nil, case .text(let text) = block, !text.allSatisfy(\.isWhitespace) { reply = text }
+      }
+    }
+
+    return reply
   }
 
   /// The title in `<session id>/custom-title.json`, which newer CLIs write next to the transcript.

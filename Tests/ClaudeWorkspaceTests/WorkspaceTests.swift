@@ -61,6 +61,24 @@ struct WorkspaceTests {
     #expect(workspace.unreadable.isEmpty)
   }
 
+  @Test func closingIsTheLastRecapElseTheLastReply() async throws {
+    defer { try? FileManager.default.removeItem(at: root) }
+    func reply(_ content: JSONValue, sidechain: Bool = false) -> JSONValue {
+      ["type": "assistant", "isSidechain": .bool(sidechain), "message": ["id": "m", "model": "claude", "role": "assistant", "content": content]]
+    }
+    let wrapUp: JSONValue = ["type": "tool_use", "id": "t", "name": "mcp__ccd_turn__wrap_up", "input": ["recap": "Fixed the login test."]]
+    try writeTranscript("a", folder: "-tmp-repo", lines: [message(cwd: "/tmp/repo"), reply([["type": "text", "text": "Looking."], wrapUp]), reply([["type": "text", "text": "Also renamed a file."]])], age: 10)
+    try writeTranscript("b", folder: "-tmp-repo", lines: [message(cwd: "/tmp/repo"), reply([["type": "text", "text": "It is **42**."]]), reply([["type": "text", "text": "Agent notes."]], sidechain: true)], age: 20)
+    try writeTranscript("c", folder: "-tmp-repo", lines: [message(cwd: "/tmp/repo")], age: 30)
+
+    let workspace = try makeWorkspace()
+    try await workspace.reload()
+
+    #expect(workspace.session("a")?.closing == "Fixed the login test.")
+    #expect(workspace.session("b")?.closing == "It is **42**.")
+    #expect(workspace.session("c")?.closing == nil)
+  }
+
   @Test func historyLoadsOnceAndCanBeRetried() async throws {
     defer { try? FileManager.default.removeItem(at: root) }
     try writeTranscript("a", folder: "-tmp-repo", lines: [message(cwd: "/tmp/repo")], age: 0)
