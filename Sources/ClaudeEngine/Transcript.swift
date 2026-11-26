@@ -302,12 +302,12 @@ public struct Transcript: Sendable {
 
         if isError {
           tasks[index].status = .failed
-          tasks[index].summary = content.text
+          tasks[index].summary = agentReport(content.text)
         } else if result?["status"]?.string == "async_launched" {
           tasks[index].isBackground = true
         } else {
           tasks[index].status = .completed
-          tasks[index].summary = content.text
+          tasks[index].summary = agentReport(content.text)
         }
 
         tasks[index].settleEnd(at: latestDate)
@@ -320,4 +320,17 @@ public struct Transcript: Sendable {
       break
     }
   }
+}
+
+/// An Agent call's result as the agent wrote it, without what a host harness wraps around it: a leading
+/// `<tools-used-before-summary>` tag, and a hand-back preamble ending "The report follows:" whose report lines are indented by two spaces.
+public func agentReport(_ text: String) -> String {
+  var report = text.replacing(/<tools-used-before-summary>[\s\S]*?<\/tools-used-before-summary>/, with: "")
+
+  if let preamble = report.firstRange(of: "[Subagent hand-back]"), let end = report[preamble.upperBound...].firstRange(of: "The report follows:") {
+    let body = report[end.upperBound...].drop { $0 == " " }.drop { $0 == "\n" }
+    report = body.split(separator: "\n", omittingEmptySubsequences: false).map { $0.hasPrefix("  ") ? $0.dropFirst(2) : $0 }.joined(separator: "\n")
+  }
+
+  return report.trimmingCharacters(in: .whitespacesAndNewlines)
 }

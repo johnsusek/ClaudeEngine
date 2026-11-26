@@ -104,7 +104,7 @@ extension Transcript {
       updateTask(taskId: raw["task_id"]?.string, toolUseId: raw["tool_use_id"]?.string) { task in
         task.description = raw["description"]?.string ?? task.description
         task.lastToolName = raw["last_tool_name"]?.string ?? task.lastToolName
-        task.summary = raw["summary"]?.string ?? task.summary
+        task.summary = raw["summary"]?.string.map(agentReport) ?? task.summary
         task.usage = Self.taskUsage(raw["usage"]) ?? task.usage
       }
     case "task_updated":
@@ -119,7 +119,7 @@ extension Transcript {
     case "task_notification":
       updateTask(taskId: raw["task_id"]?.string, toolUseId: raw["tool_use_id"]?.string) { task in
         task.status = raw["status"]?.string.map(ClaudeTask.Status.init) ?? task.status
-        task.summary = raw["summary"]?.string ?? task.summary
+        task.summary = raw["summary"]?.string.map(agentReport) ?? task.summary
         task.outputFile = raw["output_file"]?.string ?? task.outputFile
         task.usage = Self.taskUsage(raw["usage"]) ?? task.usage
       }
