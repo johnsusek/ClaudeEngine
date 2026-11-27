@@ -41,7 +41,9 @@ public struct HostServer: Sendable {
       do {
         let result = try await tool.handler(call)
         let images: [JSONValue] = result.images.map { ["type": "image", "data": .string($0.data.base64EncodedString()), "mimeType": .string($0.mimeType)] }
-        return ["jsonrpc": "2.0", "id": id, "result": ["content": .array([["type": "text", "text": .string(result.text)]] + images)]]
+        // The CLI keeps an empty text block in the transcript, so an image-only result sends none.
+        let text: [JSONValue] = result.text.isEmpty && !images.isEmpty ? [] : [["type": "text", "text": .string(result.text)]]
+        return ["jsonrpc": "2.0", "id": id, "result": ["content": .array(text + images)]]
       } catch {
         return ["jsonrpc": "2.0", "id": id, "result": ["content": [["type": "text", "text": .string(error.localizedDescription)]], "isError": true]]
       }

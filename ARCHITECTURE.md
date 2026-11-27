@@ -50,6 +50,26 @@ let session = ClaudeSession(options: options) { request in
 
 An `ElicitationHandler` answers MCP servers that ask the user for input, either a form described by a JSON schema or a URL to open. With no handler set, the engine declines every elicitation.
 
+## Host tools
+
+A `HostServer` is an MCP server the host app runs in-process. Pass it in `ClaudeSession(hostServers:)`; the engine declares it in `initialize` and answers the CLI's `mcp_message` requests for it, and the model sees each `HostTool` as `mcp__<server>__<tool>`. Tools are marked always-loaded, and those without `asksPermission` join `--allowedTools`, so they run without a permission prompt.
+
+```swift
+let server = HostServer(name: "app", tools: [
+  HostTool(name: "show_file", description: "Shows a file to the user.", inputSchema: ["type": "object", "properties": ["path": ["type": "string"]]]) { call in
+    try open(call.string("path"))
+    return "Shown."
+  },
+  HostTool(name: "screenshot", description: "Returns a picture of the window.") { _ in
+    HostToolResult("The window at 1x.", images: [HostToolImage(data: try capturePNG(), mimeType: "image/png")])
+  }
+])
+```
+
+A handler returns a `HostToolResult`: text, then any images. A string literal makes a text-only result, and a result with images and empty text sends only the images. A thrown error reaches the model as a failed call whose text is the error's `localizedDescription`.
+
+In the transcript, the CLI turns each image into an `image` block with a base64 source, saves a copy under the session's `tool-results` folder and adds a text block `[Image: source: <path>]` after it, so `ContentBlock.toolResult` holds text, `.image(.base64(...))` and that path line. A failed call's content is written as a plain string with `is_error` set.
+
 ## Reducers
 
 These structs fold the message stream into state a UI can render. Feed each `Message` to `apply(_:)`:

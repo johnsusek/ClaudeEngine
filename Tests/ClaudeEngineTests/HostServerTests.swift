@@ -8,7 +8,8 @@ struct HostServerAnswerTests {
       "\(try call.string("text")) \(call.toolUseId ?? "-")"
     },
     HostTool(name: "fail", description: "Always fails.") { _ in throw EngineError.missingArgument("path") },
-    HostTool(name: "shot", description: "Returns an image.") { _ in HostToolResult("A 2 byte image.", images: [HostToolImage(data: Data([1, 2]), mimeType: "image/png")]) }
+    HostTool(name: "shot", description: "Returns an image.") { _ in HostToolResult("A 2 byte image.", images: [HostToolImage(data: Data([1, 2]), mimeType: "image/png")]) },
+    HostTool(name: "bare", description: "Returns only an image.") { _ in HostToolResult("", images: [HostToolImage(data: Data([1, 2]), mimeType: "image/jpeg")]) }
   ])
 
   @Test func initializeEchoesVersionAndInstructions() async {
@@ -27,7 +28,7 @@ struct HostServerAnswerTests {
   @Test func listMarksToolsAlwaysLoaded() async {
     let tools = await server.answer(["jsonrpc": "2.0", "id": 1, "method": "tools/list"])["result"]?["tools"]?.array
 
-    #expect(tools?.compactMap { $0["name"]?.string } == ["echo", "fail", "shot"])
+    #expect(tools?.compactMap { $0["name"]?.string } == ["echo", "fail", "shot", "bare"])
     #expect(tools?.first?["_meta"] == ["anthropic/alwaysLoad": true])
     #expect(tools?.last?["inputSchema"] == ["type": "object", "properties": [:]])
   }
@@ -46,6 +47,12 @@ struct HostServerAnswerTests {
     let shot = await server.answer(["jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": ["name": "shot", "arguments": [:]]])
 
     #expect(shot["result"] == ["content": [["type": "text", "text": "A 2 byte image."], ["type": "image", "data": "AQI=", "mimeType": "image/png"]]])
+  }
+
+  @Test func imageOnlyResultHasNoTextBlock() async {
+    let bare = await server.answer(["jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": ["name": "bare", "arguments": [:]]])
+
+    #expect(bare["result"] == ["content": [["type": "image", "data": "AQI=", "mimeType": "image/jpeg"]]])
   }
 
   @Test func unknownToolAndMethodAreErrors() async {
