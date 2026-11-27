@@ -7,7 +7,8 @@ struct HostServerAnswerTests {
     HostTool(name: "echo", description: "Echoes its text.", inputSchema: ["type": "object", "properties": ["text": ["type": "string"]]]) { call in
       "\(try call.string("text")) \(call.toolUseId ?? "-")"
     },
-    HostTool(name: "fail", description: "Always fails.") { _ in throw EngineError.missingArgument("path") }
+    HostTool(name: "fail", description: "Always fails.") { _ in throw EngineError.missingArgument("path") },
+    HostTool(name: "shot", description: "Returns an image.") { _ in HostToolResult("A 2 byte image.", images: [HostToolImage(data: Data([1, 2]), mimeType: "image/png")]) }
   ])
 
   @Test func initializeEchoesVersionAndInstructions() async {
@@ -26,7 +27,7 @@ struct HostServerAnswerTests {
   @Test func listMarksToolsAlwaysLoaded() async {
     let tools = await server.answer(["jsonrpc": "2.0", "id": 1, "method": "tools/list"])["result"]?["tools"]?.array
 
-    #expect(tools?.compactMap { $0["name"]?.string } == ["echo", "fail"])
+    #expect(tools?.compactMap { $0["name"]?.string } == ["echo", "fail", "shot"])
     #expect(tools?.first?["_meta"] == ["anthropic/alwaysLoad": true])
     #expect(tools?.last?["inputSchema"] == ["type": "object", "properties": [:]])
   }
@@ -39,6 +40,12 @@ struct HostServerAnswerTests {
     #expect(echoed["result"] == ["content": [["type": "text", "text": "hi toolu_1"]]])
     #expect(failed["result"] == ["content": [["type": "text", "text": "Missing argument: path"]], "isError": true])
     #expect(missing["result"]?["isError"] == true)
+  }
+
+  @Test func callReturnsImagesAfterText() async {
+    let shot = await server.answer(["jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": ["name": "shot", "arguments": [:]]])
+
+    #expect(shot["result"] == ["content": [["type": "text", "text": "A 2 byte image."], ["type": "image", "data": "AQI=", "mimeType": "image/png"]]])
   }
 
   @Test func unknownToolAndMethodAreErrors() async {

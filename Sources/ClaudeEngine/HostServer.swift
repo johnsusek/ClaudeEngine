@@ -39,8 +39,9 @@ public struct HostServer: Sendable {
       let call = HostToolCall(arguments: params?["arguments"] ?? [:], toolUseId: params?["_meta"]?["claudecode/toolUseId"]?.string)
 
       do {
-        let text = try await tool.handler(call)
-        return ["jsonrpc": "2.0", "id": id, "result": ["content": [["type": "text", "text": .string(text)]]]]
+        let result = try await tool.handler(call)
+        let images: [JSONValue] = result.images.map { ["type": "image", "data": .string($0.data.base64EncodedString()), "mimeType": .string($0.mimeType)] }
+        return ["jsonrpc": "2.0", "id": id, "result": ["content": .array([["type": "text", "text": .string(result.text)]] + images)]]
       } catch {
         return ["jsonrpc": "2.0", "id": id, "result": ["content": [["type": "text", "text": .string(error.localizedDescription)]], "isError": true]]
       }
@@ -58,10 +59,10 @@ public struct HostTool: Sendable {
   public let inputSchema: JSONValue
   /// Sends each call through the permission handler. Other host tools run without asking.
   public let asksPermission: Bool
-  /// Returns the text the model gets back. A thrown error reaches the model as a failed call.
-  public let handler: @Sendable (HostToolCall) async throws -> String
+  /// Returns what the model gets back. A thrown error reaches the model as a failed call.
+  public let handler: @Sendable (HostToolCall) async throws -> HostToolResult
 
-  public init(name: String, description: String, inputSchema: JSONValue = ["type": "object", "properties": [:]], asksPermission: Bool = false, handler: @escaping @Sendable (HostToolCall) async throws -> String) {
+  public init(name: String, description: String, inputSchema: JSONValue = ["type": "object", "properties": [:]], asksPermission: Bool = false, handler: @escaping @Sendable (HostToolCall) async throws -> HostToolResult) {
     self.name = name
     self.description = description
     self.inputSchema = inputSchema
@@ -71,6 +72,30 @@ public struct HostTool: Sendable {
 
   // Always loaded, so the model sees host tools without a ToolSearch round trip.
   var listing: JSONValue { ["name": .string(name), "description": .string(description), "inputSchema": inputSchema, "_meta": ["anthropic/alwaysLoad": true]] }
+}
+
+/// What a host tool hands the model: text, then any images, such as a screenshot. A string literal makes a result of text alone.
+public struct HostToolResult: Sendable, ExpressibleByStringInterpolation {
+  public var text: String
+  public var images: [HostToolImage]
+
+  public init(_ text: String, images: [HostToolImage] = []) {
+    self.text = text
+    self.images = images
+  }
+
+  public init(stringLiteral value: String) { self.init(value) }
+}
+
+public struct HostToolImage: Sendable {
+  public let data: Data
+  /// Such as `image/png`.
+  public let mimeType: String
+
+  public init(data: Data, mimeType: String) {
+    self.data = data
+    self.mimeType = mimeType
+  }
 }
 
 public struct HostToolCall: Sendable {
