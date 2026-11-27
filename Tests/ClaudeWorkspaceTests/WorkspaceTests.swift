@@ -167,13 +167,14 @@ struct WorkspaceTests {
   }
 
   /// Writes a desktop app session file; times are seconds before now.
-  func writeDesktop(_ id: String, focused: TimeInterval?, turnEnded: TimeInterval?) throws {
+  func writeDesktop(_ id: String, focused: TimeInterval?, turnEnded: TimeInterval?, spawnedFrom: String? = nil) throws {
     let folder = desktopDirectory.appending(path: "account/org")
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     let now = Date.now.timeIntervalSince1970 * 1000
     var entry: [String: JSONValue] = ["sessionId": .string("local_\(id)"), "cliSessionId": .string(id)]
     if let focused { entry["lastFocusedAt"] = .number(now - focused * 1000) }
     if let turnEnded { entry["lastTurnEdgeAt"] = .number(now - turnEnded * 1000) }
+    if let spawnedFrom { entry["spawnedFrom"] = ["sessionId": .string("local_\(spawnedFrom)"), "sideSession": true] }
     try JSONEncoder().encode(JSONValue.object(entry)).write(to: folder.appending(path: "local_\(id).json"))
   }
 
@@ -209,6 +210,54 @@ struct WorkspaceTests {
     await reloaded.readDesktop()
     #expect(reloaded.session("left")?.isUnread == false)
     #expect(reloaded.session("never")?.isUnread == true)
+  }
+
+  @Test func desktopSubsessionsNestUnderTheirParent() async throws {
+    defer { try? FileManager.default.removeItem(at: root) }
+    try writeTranscript("main", folder: "-tmp-repo", lines: [message(cwd: "/tmp/repo")], age: 10)
+    try writeTranscript("side", folder: "-tmp-repo", lines: [message(cwd: "/tmp/repo")], age: 0)
+    try writeTranscript("other", folder: "-tmp-other", lines: [message(cwd: "/tmp/other")], age: 0)
+    try writeDesktop("main", focused: nil, turnEnded: nil)
+    try writeDesktop("side", focused: nil, turnEnded: nil, spawnedFrom: "main")
+    try writeDesktop("other", focused: nil, turnEnded: nil, spawnedFrom: "main")
+
+    let workspace = try makeWorkspace()
+    try await workspace.reload()
+    #expect(workspace.session("side")?.parent == nil)
+
+    await workspace.readDesktop()
+    let main = try #require(workspace.session("main"))
+    let repo = try #require(main.project)
+    let other = try #require(workspace.session("other")?.project)
+
+    #expect(workspace.session("side")?.parent === main)
+    #expect(Set(main.children.map(\.id)) == ["side", "other"])
+    #expect(repo.rootSessions.map(\.id) == ["main"])
+    // A subsession in another folder still lists at the top of its own project.
+    #expect(other.rootSessions.map(\.id) == ["other"])
+  }
+
+  @Test func scratchFoldersShareOneProject() async throws {
+    defer { try? FileManager.default.removeItem(at: root) }
+    try writeTranscript("a", folder: "-x-scratch-2026-11-26-0b4522", lines: [message(cwd: "/x/scratch-workspaces/0dd2/66ea/scratch-2026-11-26-0b4522")], age: 10)
+    try writeTranscript("b", folder: "-y-scratch-2026-11-06-eeaecd", lines: [message(cwd: "/y/scratch-2026-11-06-eeaecd")], age: 0)
+    try writeTranscript("c", folder: "-tmp-scratch-pad", lines: [message(cwd: "/tmp/scratch-pad")], age: 0)
+
+    let workspace = try makeWorkspace()
+    try await workspace.reload()
+    let scratch = try #require(workspace.projects.first { $0.isScratch })
+
+    #expect(scratch.name == "Scratch")
+    #expect(scratch.path == workspace.scratchDirectory)
+    #expect(scratch.sessions.map(\.id) == ["b", "a"])
+    #expect(workspace.session("c")?.project?.isScratch == false)
+
+    let started = try await workspace.start(in: workspace.scratchDirectory)
+    defer { Task { try? await workspace.close(started) } }
+
+    #expect(started.workingDirectory.deletingLastPathComponent().standardizedFileURL == workspace.scratchDirectory)
+    #expect(started.workingDirectory.lastPathComponent.wholeMatch(of: /scratch-\d{4}-\d{2}-\d{2}-[0-9a-f]{6}/) != nil)
+    #expect(started.project === scratch)
   }
 
   @Test func recordsSurviveReload() async throws {

@@ -7,12 +7,16 @@ public final class Project: Identifiable {
   /// Newest first.
   public internal(set) var sessions: [Session] = []
 
-  public nonisolated var id: URL { path }
-  public var name: String { path.lastPathComponent }
-  /// Sessions no other session started.
-  public var rootSessions: [Session] { sessions.filter { $0.parent == nil } }
+  /// Collects the sessions run in throwaway `scratch-<date>-<hex>` folders; see `Workspace.scratchDirectory`.
+  public let isScratch: Bool
 
-  init(path: URL) {
+  public nonisolated var id: URL { path }
+  public var name: String { isScratch ? "Scratch" : path.lastPathComponent }
+  /// Sessions no other session in this project started.
+  public var rootSessions: [Session] { sessions.filter { $0.parent?.project !== self } }
+
+  init(path: URL, isScratch: Bool = false) {
     self.path = path
+    self.isScratch = isScratch
   }
 }

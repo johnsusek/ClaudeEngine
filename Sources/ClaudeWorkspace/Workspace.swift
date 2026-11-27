@@ -14,6 +14,9 @@ public final class Workspace {
   /// Where every running CLI registers itself as `<pid>.json`.
   @ObservationIgnored public let sessionsDirectory: URL
   @ObservationIgnored public let recordsURL: URL
+  /// The Scratch project. Sessions run in any `scratch-<date>-<hex>` folder, such as the desktop app's "This computer" sessions,
+  /// file under it, and `start(in:)` given it makes a new such folder inside it.
+  @ObservationIgnored public let scratchDirectory: URL
   /// The desktop app's `claude-code-sessions` folder, whose focus times say which sessions were read there.
   @ObservationIgnored public let desktopSessionsDirectory: URL
   /// The CLI live sessions run. Nil finds `claude` on the login shell's PATH.
@@ -42,6 +45,7 @@ public final class Workspace {
     self.projectsDirectory = projectsDirectory ?? configDirectory.appending(path: "projects")
     self.sessionsDirectory = sessionsDirectory ?? configDirectory.appending(path: "sessions")
     self.recordsURL = recordsDirectory.appending(path: "records.json")
+    self.scratchDirectory = recordsDirectory.appending(path: "Scratch", directoryHint: .isDirectory).standardizedFileURL
     self.desktopSessionsDirectory = desktopSessionsDirectory ?? URL.applicationSupportDirectory.appending(path: "Claude/claude-code-sessions")
     self.installation = installation
   }
@@ -93,6 +97,14 @@ public final class Workspace {
 
   /// Starts a new session in `directory`, as a subsession of `parent` when given, with `settings` as its first picks.
   public func start(in directory: URL, parent: Session? = nil, settings: SessionSettings = SessionSettings(), configure: (inout SessionOptions) -> Void = { _ in }) async throws -> Session {
+    var directory = directory
+
+    if directory.standardizedFileURL == scratchDirectory {
+      let date = Date.now.formatted(.iso8601.year().month().day().dateSeparator(.dash))
+      directory = scratchDirectory.appending(path: "scratch-\(date)-\(UUID().uuidString.lowercased().prefix(6))", directoryHint: .isDirectory)
+      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+
     let session = Session(id: UUID().uuidString.lowercased(), workingDirectory: directory, updatedAt: .now)
     session.createdAt = .now
     session.settings = settings
@@ -218,9 +230,14 @@ public final class Workspace {
     let (marks, reader) = await Self.readDesktop(desktopSessions, desktopSessionsDirectory)
     desktopSessions = reader
 
+    var parentsChanged = false
+
     for session in sessionsById.values where session.desktop != marks[session.id] {
+      parentsChanged = parentsChanged || session.desktop?.parentId != marks[session.id]?.parentId
       session.desktop = marks[session.id]
     }
+
+    if parentsChanged { rebuild() }
   }
 
   @concurrent
@@ -322,10 +339,11 @@ public final class Workspace {
       session.settings = record?.settings ?? SessionSettings()
       session.readAt = record?.readAt
       session.turnEndedAt = record?.turnEndedAt
-      session.parent = record?.parentId.flatMap { sessionsById[$0] }
+      session.parent = (record?.parentId ?? session.desktop?.parentId).flatMap { sessionsById[$0] }
       let worktree = Self.worktree(of: session.workingDirectory)
       session.worktree = worktree?.name
-      grouped[worktree?.project ?? session.workingDirectory.standardizedFileURL, default: []].append(session)
+      let isScratch = session.workingDirectory.pathComponents.contains { $0.wholeMatch(of: Self.scratchName) != nil }
+      grouped[isScratch ? scratchDirectory : worktree?.project ?? session.workingDirectory.standardizedFileURL, default: []].append(session)
     }
 
     for session in sessionsById.values {
@@ -333,7 +351,7 @@ public final class Workspace {
     }
 
     projects = grouped.map { path, sessions in
-      let project = existing[path] ?? Project(path: path)
+      let project = existing[path] ?? Project(path: path, isScratch: path == scratchDirectory)
       project.sessions = sessions.sorted { $0.updatedAt > $1.updatedAt }
       for session in sessions { session.project = project }
       return project
@@ -347,6 +365,9 @@ public final class Workspace {
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
     try encoder.encode(records).write(to: recordsURL, options: .atomic)
   }
+
+  /// The folder name the desktop app gives a session started on "This computer": `scratch-2026-11-26-0b4522`.
+  private static let scratchName = /scratch-\d{4}-\d{2}-\d{2}-[0-9a-f]{6}/
 
   /// Splits `<project>/.claude/worktrees/<name>[/...]` into the project and the worktree name.
   private static func worktree(of directory: URL) -> (project: URL, name: String)? {
