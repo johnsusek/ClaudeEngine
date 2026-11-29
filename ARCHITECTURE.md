@@ -52,7 +52,7 @@ An `ElicitationHandler` answers MCP servers that ask the user for input, either 
 
 ## Host tools
 
-A `HostServer` is an MCP server the host app runs in-process. Pass it in `ClaudeSession(hostServers:)`; the engine declares it in `initialize` and answers the CLI's `mcp_message` requests for it, and the model sees each `HostTool` as `mcp__<server>__<tool>`. Tools are marked always-loaded, and those without `asksPermission` join `--allowedTools`, so they run without a permission prompt.
+A `HostServer` is an MCP server the host app runs in-process. Pass it in `ClaudeSession(hostServers:)`; the engine declares it in `initialize` and answers the CLI's `mcp_message` requests for it, and the model sees each `HostTool` as `mcp__<server>__<tool>`. Tools are marked always-loaded, and those without `asksPermission` join `--allowedTools`, so they run without a permission prompt. A tool that asks can have a `check`, which denies a request with bad input before the permission handler sees it. `HostToolCall.wasAllowed` tells a handler whether the permission handler allowed that very call, which is false when the CLI ran it without asking, through its mode, a rule or auto mode's classifier.
 
 ```swift
 let server = HostServer(name: "app", tools: [

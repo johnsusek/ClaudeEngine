@@ -60,6 +60,8 @@ public actor ClaudeSession {
   private var hostTasks: [String: Task<Void, Never>] = [:]
   private var pendingPermissionRequests: [String: PermissionRequest] = [:]
   private var permissionOrder: [String] = []
+  /// Tool use ids of host tool calls the permission handler allowed, until the call arrives.
+  private var allowedHostCalls: Set<String> = []
   private var stderrTail: [String] = []
   private var requestCounter = 0
 
@@ -418,11 +420,21 @@ public actor ClaudeSession {
         return
       }
 
+      let tool = hostTool(permission.toolName)
+
+      do {
+        try tool?.check?(permission.input)
+      } catch {
+        // A denial's reply always encodes.
+        reply(to: requestId, payload: (try? PermissionDecision.deny(message: error.localizedDescription).json(for: permission)) ?? [:])
+        return
+      }
+
       pendingPermissionRequests[requestId] = permission
       permissionOrder.append(requestId)
       hostTasks[requestId] = Task { [weak self] in
         let decision = await permissionHandler(permission)
-        await self?.finishHostRequest(requestId, with: Result { try decision.json(for: permission) })
+        await self?.finishPermission(permission, with: decision, forHostTool: tool != nil)
       }
     case "elicitation":
       let elicitation = ElicitationRequest(requestId: requestId, request: request)
@@ -444,8 +456,9 @@ public actor ClaudeSession {
         return
       }
 
+      let wasAllowed = message["params"]?["_meta"]?["claudecode/toolUseId"]?.string.map { allowedHostCalls.remove($0) != nil } ?? false
       hostTasks[requestId] = Task { [weak self] in
-        let response = await server.answer(message)
+        let response = await server.answer(message, wasAllowed: wasAllowed)
         await self?.finishHostRequest(requestId, with: .success(["mcp_response": response]))
       }
     case "request_user_dialog":
@@ -455,6 +468,21 @@ public actor ClaudeSession {
       reply(to: requestId, error: "Unsupported control request: \(subtype)")
       eventSink.yield(.unhandledControlRequest(frame))
     }
+  }
+
+  private func finishPermission(_ permission: PermissionRequest, with decision: PermissionDecision, forHostTool: Bool) {
+    if forHostTool, case .allow = decision, let toolUseId = permission.toolUseId { allowedHostCalls.insert(toolUseId) }
+
+    finishHostRequest(permission.requestId, with: Result { try decision.json(for: permission) })
+  }
+
+  /// The host tool a permission request is for, by its `mcp__<server>__<tool>` name.
+  private func hostTool(_ name: String) -> HostTool? {
+    for server in hostServers {
+      if let tool = server.tools.first(where: { "mcp__\(server.name)__\($0.name)" == name }) { return tool }
+    }
+
+    return nil
   }
 
   private func finishHostRequest(_ requestId: String, with result: Result<JSONValue, any Error>) {

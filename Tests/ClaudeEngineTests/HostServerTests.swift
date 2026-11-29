@@ -106,6 +106,48 @@ extension SessionTests {
     #expect(arguments[flag + 1] == "mcp__app__show_file")
   }
 
+  @Test func hostToolCheckDeniesBeforeAsking() async throws {
+    let asked = Recorder<Bool>()
+    let server = HostServer(name: "app", tools: [HostTool(name: "save", description: "Saves.", asksPermission: true, check: { input in
+      guard input["name"] != nil else { throw EngineError.missingArgument("name") }
+    }) { _ in "saved" }])
+    let session = try makeSession(permissionHandler: { _ in
+      await asked.set(true)
+      return .allow()
+    }, hostServers: [server])
+    var events = session.events.makeAsyncIterator()
+    try await session.start()
+    try await session.send(#"host-ask app save {}"#)
+    let reply = try #require(await waitFor(&events, hostReply("perm-host")))
+
+    #expect(reply["response"] == ["behavior": "deny", "message": .string(EngineError.missingArgument("name").localizedDescription), "toolUseID": "toolu_8"])
+    #expect(await asked.value == nil)
+    #expect(await session.pendingPermissions.isEmpty)
+    await session.close()
+  }
+
+  @Test func hostCallKnowsWhetherTheHandlerAllowedIt() async throws {
+    let allowed = Recorder<Bool>()
+    let server = HostServer(name: "app", tools: [HostTool(name: "save", description: "Saves.", asksPermission: true) { call in
+      await allowed.set(call.wasAllowed)
+      return "saved"
+    }])
+    let session = try makeSession(permissionHandler: { _ in .allow() }, hostServers: [server])
+    var events = session.events.makeAsyncIterator()
+    try await session.start()
+    try await session.send(#"host-ask app save {"name": "a"}"#)
+    _ = try #require(await waitFor(&events, hostReply("mcp-call")))
+
+    #expect(await allowed.value == true)
+
+    // The CLI ran this one without asking, as auto mode's classifier or an allow rule does.
+    try await session.send(#"host app save {"name": "a"}"#)
+    _ = try #require(await waitFor(&events, hostReply("mcp-call")))
+
+    #expect(await allowed.value == false)
+    await session.close()
+  }
+
   @Test func unknownHostServerGetsErrorReply() async throws {
     let session = try makeSession(hostServers: [HostServer(name: "app", tools: [])])
     var events = session.events.makeAsyncIterator()

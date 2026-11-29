@@ -5,6 +5,8 @@ import json, sys, threading, time
 lock = threading.Lock()
 session = "11111111-2222-3333-4444-555555555555"
 pending_permission = {}
+# Host tool calls waiting on their permission request, by request id.
+host_asks = {}
 lingering = []
 turns = []
 models = {"default": "claude-test", "small": "claude-small", "opus": "claude-opus"}
@@ -151,6 +153,11 @@ def prompt(text):
     # host <server> <tool> <json arguments>
     _, server, tool, arguments = text.split(" ", 3)
     mcp("mcp-call", server, {"method": "tools/call", "params": {"name": tool, "arguments": json.loads(arguments), "_meta": {"claudecode/toolUseId": "toolu_9", "progressToken": 2}}, "jsonrpc": "2.0", "id": 2})
+  elif text.startswith("host-ask "):
+    # host-ask <server> <tool> <json arguments>: asks permission first, then calls the tool once allowed.
+    _, server, tool, arguments = text.split(" ", 3)
+    host_asks["perm-host"] = (server, tool, json.loads(arguments))
+    emit({"type": "control_request", "request_id": "perm-host", "request": {"subtype": "can_use_tool", "tool_name": "mcp__%s__%s" % (server, tool), "input": json.loads(arguments), "tool_use_id": "toolu_8"}})
   elif text == "host-cancel":
     mcp("mcp-slow", "app", {"method": "tools/call", "params": {"name": "slow", "arguments": {}}, "jsonrpc": "2.0", "id": 3})
     threading.Timer(0.2, lambda: (emit({"type": "control_cancel_request", "request_id": "mcp-slow"}), result("cancelled"))).start()
@@ -217,6 +224,9 @@ for line in sys.stdin:
           set_mode(update["mode"])
       emit({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": json.dumps(response), "is_error": False}]}, "parent_tool_use_id": None, "session_id": session})
       result("permission answered")
+    elif response.get("request_id") in host_asks and (response.get("response") or {}).get("behavior") == "allow":
+      server, tool, arguments = host_asks.pop(response["request_id"])
+      mcp("mcp-call", server, {"method": "tools/call", "params": {"name": tool, "arguments": arguments, "_meta": {"claudecode/toolUseId": "toolu_8"}}, "jsonrpc": "2.0", "id": 2})
     else:
       emit({"type": "system", "subtype": "host_reply", "reply": response})
   elif kind == "user":

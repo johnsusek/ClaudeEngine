@@ -14,8 +14,8 @@ public struct HostServer: Sendable {
     self.tools = tools
   }
 
-  /// Answers one JSON-RPC message from the CLI's MCP client.
-  func answer(_ message: JSONValue) async -> JSONValue {
+  /// Answers one JSON-RPC message from the CLI's MCP client. `wasAllowed` is set when the permission handler allowed this very call.
+  func answer(_ message: JSONValue, wasAllowed: Bool = false) async -> JSONValue {
     // Notifications carry no id; the CLI still expects a reply to its control request.
     guard let id = message["id"] else { return ["jsonrpc": "2.0", "result": [:], "id": 0] }
 
@@ -36,7 +36,7 @@ public struct HostServer: Sendable {
         return ["jsonrpc": "2.0", "id": id, "error": ["code": -32602, "message": .string("Unknown tool: \(toolName)")]]
       }
 
-      let call = HostToolCall(arguments: params?["arguments"] ?? [:], toolUseId: params?["_meta"]?["claudecode/toolUseId"]?.string)
+      let call = HostToolCall(arguments: params?["arguments"] ?? [:], toolUseId: params?["_meta"]?["claudecode/toolUseId"]?.string, wasAllowed: wasAllowed)
 
       do {
         let result = try await tool.handler(call)
@@ -61,14 +61,17 @@ public struct HostTool: Sendable {
   public let inputSchema: JSONValue
   /// Sends each call through the permission handler. Other host tools run without asking.
   public let asksPermission: Bool
+  /// For a tool that asks permission: throws what is wrong with a call's input, which goes back to the model as the denial before the permission handler sees the request.
+  public let check: (@Sendable (JSONValue) throws -> Void)?
   /// Returns what the model gets back. A thrown error reaches the model as a failed call.
   public let handler: @Sendable (HostToolCall) async throws -> HostToolResult
 
-  public init(name: String, description: String, inputSchema: JSONValue = ["type": "object", "properties": [:]], asksPermission: Bool = false, handler: @escaping @Sendable (HostToolCall) async throws -> HostToolResult) {
+  public init(name: String, description: String, inputSchema: JSONValue = ["type": "object", "properties": [:]], asksPermission: Bool = false, check: (@Sendable (JSONValue) throws -> Void)? = nil, handler: @escaping @Sendable (HostToolCall) async throws -> HostToolResult) {
     self.name = name
     self.description = description
     self.inputSchema = inputSchema
     self.asksPermission = asksPermission
+    self.check = check
     self.handler = handler
   }
 
@@ -104,6 +107,8 @@ public struct HostToolCall: Sendable {
   public let arguments: JSONValue
   /// The `tool_use` block id, matching the tool row in the transcript.
   public let toolUseId: String?
+  /// Whether the permission handler allowed this call. False when the CLI ran it without asking, through its permission mode, a rule or its classifier.
+  public let wasAllowed: Bool
 
   public func string(_ key: String) throws -> String {
     guard let value = arguments[key]?.string else { throw EngineError.missingArgument(key) }
