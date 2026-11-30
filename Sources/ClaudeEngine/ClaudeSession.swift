@@ -60,8 +60,13 @@ public actor ClaudeSession {
   private var hostTasks: [String: Task<Void, Never>] = [:]
   private var pendingPermissionRequests: [String: PermissionRequest] = [:]
   private var permissionOrder: [String] = []
-  /// Tool use ids of host tool calls the permission handler allowed, until the call arrives.
-  private var allowedHostCalls: Set<String> = []
+  private struct HostApproval {
+    let requestId: String
+    let toolName: String
+    let input: Data
+  }
+
+  private var allowedHostCalls: [String: HostApproval] = [:]
   private var stderrTail: [String] = []
   private var requestCounter = 0
 
@@ -365,6 +370,8 @@ public actor ClaudeSession {
       let message = try Message.decode(frame, from: line)
       if case .systemInit(let info) = message.kind { systemInit = info }
 
+      if case .result = message.kind, frame["parent_tool_use_id"]?.string == nil { allowedHostCalls.removeAll() }
+
       if case .system("session_state_changed") = message.kind, let changed = message.raw["state"]?.string.flatMap(SessionState.init) {
         state = changed
         eventSink.yield(.stateChanged(changed))
@@ -456,7 +463,7 @@ public actor ClaudeSession {
         return
       }
 
-      let wasAllowed = message["params"]?["_meta"]?["claudecode/toolUseId"]?.string.map { allowedHostCalls.remove($0) != nil } ?? false
+      let wasAllowed = consumeApproval(for: message, on: server)
       hostTasks[requestId] = Task { [weak self] in
         let response = await server.answer(message, wasAllowed: wasAllowed)
         await self?.finishHostRequest(requestId, with: .success(["mcp_response": response]))
@@ -471,9 +478,24 @@ public actor ClaudeSession {
   }
 
   private func finishPermission(_ permission: PermissionRequest, with decision: PermissionDecision, forHostTool: Bool) {
-    if forHostTool, case .allow = decision, let toolUseId = permission.toolUseId { allowedHostCalls.insert(toolUseId) }
+    guard pendingPermissionRequests[permission.requestId] != nil else { return }
 
-    finishHostRequest(permission.requestId, with: Result { try decision.json(for: permission) })
+    let result = Result { try decision.json(for: permission) }
+
+    if forHostTool, case .success = result, case .allow(let updatedInput, _) = decision, let toolUseId = permission.toolUseId,
+       let input = try? (updatedInput ?? permission.input).encoded() {
+      allowedHostCalls[toolUseId] = HostApproval(requestId: permission.requestId, toolName: permission.toolName, input: input)
+    }
+
+    finishHostRequest(permission.requestId, with: result)
+  }
+
+  private func consumeApproval(for message: JSONValue, on server: HostServer) -> Bool {
+    guard message["method"]?.string == "tools/call", message["id"] != nil, let params = message["params"],
+          let toolUseId = params["_meta"]?["claudecode/toolUseId"]?.string, let name = params["name"]?.string,
+          let approval = allowedHostCalls.removeValue(forKey: toolUseId) else { return false }
+
+    return approval.toolName == "mcp__\(server.name)__\(name)" && approval.input == (try? (params["arguments"] ?? [:]).encoded())
   }
 
   /// The host tool a permission request is for, by its `mcp__<server>__<tool>` name.
@@ -496,7 +518,11 @@ public actor ClaudeSession {
   }
 
   private func withdraw(_ requestId: String?) {
-    guard let requestId, let task = hostTasks.removeValue(forKey: requestId) else { return }
+    guard let requestId else { return }
+
+    allowedHostCalls = allowedHostCalls.filter { $0.value.requestId != requestId }
+    guard let task = hostTasks.removeValue(forKey: requestId) else { return }
+
     task.cancel()
     forgetPermission(requestId)
     eventSink.yield(.requestWithdrawn(requestId: requestId))
@@ -553,6 +579,7 @@ public actor ClaudeSession {
     for task in hostTasks.values { task.cancel() }
 
     hostTasks.removeAll()
+    allowedHostCalls.removeAll()
     pendingPermissionRequests.removeAll()
     permissionOrder.removeAll()
 

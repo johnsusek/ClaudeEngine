@@ -148,6 +148,24 @@ extension SessionTests {
     await session.close()
   }
 
+  @Test func hostPermissionCoversOnlyTheApprovedInput() async throws {
+    let server = HostServer(name: "app", tools: [HostTool(name: "save", description: "Saves.", asksPermission: true) { call in
+      "\(call.wasAllowed): \(try call.string("name"))"
+    }])
+    let session = try makeSession(permissionHandler: { _ in .allow(updatedInput: ["name": "confirmed"]) }, hostServers: [server])
+    var events = session.events.makeAsyncIterator()
+    try await session.start()
+
+    try await session.send(#"host-ask app save {"name": "original"}"#)
+    let permitted = try #require(await waitFor(&events, hostReply("mcp-call")))
+    #expect(permitted["response"]?["mcp_response"]?["result"]?["content"]?.array?.first?["text"] == "true: confirmed")
+
+    try await session.send(#"host-ask-changed app save {"name": "original"}"#)
+    let changed = try #require(await waitFor(&events, hostReply("mcp-call")))
+    #expect(changed["response"]?["mcp_response"]?["result"]?["content"]?.array?.first?["text"] == "false: changed after approval")
+    await session.close()
+  }
+
   @Test func unknownHostServerGetsErrorReply() async throws {
     let session = try makeSession(hostServers: [HostServer(name: "app", tools: [])])
     var events = session.events.makeAsyncIterator()
