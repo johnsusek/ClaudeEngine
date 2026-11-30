@@ -104,6 +104,23 @@ struct WorkspaceTests {
     #expect(session.transcript.turns.count == 1)
   }
 
+  @Test func concurrentOpensShareOneInitializedProcess() async throws {
+    defer { try? FileManager.default.removeItem(at: root) }
+    try writeTranscript("resume", folder: "-tmp-repo", lines: [message(cwd: root.path)], age: 0)
+
+    let workspace = try makeWorkspace()
+    try await workspace.reload()
+    let session = try #require(workspace.session("resume"))
+
+    async let first = workspace.open(session)
+    async let second = workspace.open(session)
+    let (firstLive, secondLive) = try await (first, second)
+
+    #expect(firstLive === secondLive)
+    #expect(firstLive.initializeInfo != nil)
+    await firstLive.close()
+  }
+
   @Test func followsASessionAnotherProcessHasOpen() async throws {
     defer { try? FileManager.default.removeItem(at: root) }
     let prompt: JSONValue = ["type": "user", "uuid": "u1", "cwd": "/tmp/repo", "turnPosition": ["turnIndex": 1], "message": ["role": "user", "content": "Go"]]
@@ -235,6 +252,22 @@ struct WorkspaceTests {
     #expect(repo.rootSessions.map(\.id) == ["main"])
     // A subsession in another folder still lists at the top of its own project.
     #expect(other.rootSessions.map(\.id) == ["other"])
+  }
+
+  @Test func cyclicDesktopParentsLeaveSessionsVisible() async throws {
+    defer { try? FileManager.default.removeItem(at: root) }
+    try writeTranscript("main", folder: "-tmp-repo", lines: [message(cwd: "/tmp/repo")], age: 0)
+    try writeTranscript("side", folder: "-tmp-repo", lines: [message(cwd: "/tmp/repo")], age: 0)
+    try writeDesktop("main", focused: nil, turnEnded: nil, spawnedFrom: "side")
+    try writeDesktop("side", focused: nil, turnEnded: nil, spawnedFrom: "main")
+
+    let workspace = try makeWorkspace()
+    try await workspace.reload()
+    await workspace.readDesktop()
+
+    let project = try #require(workspace.projects.first)
+    #expect(Set(project.rootSessions.map(\.id)) == ["main", "side"])
+    #expect(project.sessions.allSatisfy { $0.children.isEmpty })
   }
 
   @Test func scratchFoldersShareOneProject() async throws {

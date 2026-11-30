@@ -80,6 +80,7 @@ public final class Session: Identifiable {
   public internal(set) var desktop: DesktopMarks?
   /// The read of the transcript from disk, in flight or done. A session started here has nothing to read.
   @ObservationIgnored var historyLoad: Task<Void, any Error>?
+  @ObservationIgnored var opening: Task<LiveSession, any Error>?
   @ObservationIgnored var historyStamp: HistoryStamp?
   /// The transcript as it was when its summary was last read, for a session another process has open whose history is not read here.
   @ObservationIgnored var summaryStamp: HistoryStamp?

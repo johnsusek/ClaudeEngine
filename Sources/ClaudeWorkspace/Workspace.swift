@@ -143,19 +143,35 @@ public final class Workspace {
   /// Resumes a session's conversation in a new process, unless one is already running. A session another process has open is refused.
   @discardableResult
   public func open(_ session: Session, configure: (inout SessionOptions) -> Void = { _ in }) async throws -> LiveSession {
+    if let opening = session.opening { return try await opening.value }
     if let live = session.live, live.isRunning { return live }
 
     if let owner = session.owner { throw EngineError.openElsewhere(pid: owner.pid) }
 
-    try await loadHistory(session)
-
     var options = launchOptions(for: session, configure)
     options.resume = session.id
 
-    let live = makeLive(options, session)
-    session.live = live
-    try await live.start()
-    return live
+    let opening = Task {
+      try await loadHistory(session)
+
+      if let owner = session.owner { throw EngineError.openElsewhere(pid: owner.pid) }
+
+      let live = makeLive(options, session)
+      session.live = live
+
+      do {
+        try await live.start()
+        return live
+      } catch {
+        await live.close()
+        if session.live === live { session.live = nil }
+        throw error
+      }
+    }
+    session.opening = opening
+    defer { session.opening = nil }
+
+    return try await opening.value
   }
 
   /// Reads the session's transcript from disk the first time it is called. `open` calls it before resuming.
@@ -329,7 +345,9 @@ public final class Workspace {
   /// Files every session under its project, applies records and links subsessions to their parents.
   private func rebuild() {
     let existing = Dictionary(uniqueKeysWithValues: projects.map { ($0.path, $0) })
+    let parentIds = sessionsById.compactMapValues { records[$0.id]?.parentId ?? $0.desktop?.parentId }
     var grouped: [URL: [Session]] = [:]
+    var children: [String: [Session]] = [:]
 
     for session in sessionsById.values {
       let record = records[session.id]
@@ -339,7 +357,20 @@ public final class Workspace {
       session.settings = record?.settings ?? SessionSettings()
       session.readAt = record?.readAt
       session.turnEndedAt = record?.turnEndedAt
-      session.parent = (record?.parentId ?? session.desktop?.parentId).flatMap { sessionsById[$0] }
+      session.parent = nil
+
+      if let parentId = parentIds[session.id], let parent = sessionsById[parentId] {
+        var seen = Set<String>()
+        var ancestor: String? = parentId
+
+        while let id = ancestor, id != session.id, seen.insert(id).inserted { ancestor = parentIds[id] }
+
+        if ancestor != session.id {
+          session.parent = parent
+          children[parentId, default: []].append(session)
+        }
+      }
+
       let worktree = Self.worktree(of: session.workingDirectory)
       session.worktree = worktree?.name
       let isScratch = session.workingDirectory.pathComponents.contains { $0.wholeMatch(of: Self.scratchName) != nil }
@@ -347,7 +378,7 @@ public final class Workspace {
     }
 
     for session in sessionsById.values {
-      session.children = sessionsById.values.filter { $0.parent === session }.sorted { $0.updatedAt > $1.updatedAt }
+      session.children = (children[session.id] ?? []).sorted { $0.updatedAt > $1.updatedAt }
     }
 
     projects = grouped.map { path, sessions in
