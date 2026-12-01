@@ -93,6 +93,8 @@ public struct TurnItem: Sendable, Hashable, Identifiable {
     case toolCall(String)
     /// A prompt the CLI took while the turn was running, and where it came from when the CLI says: `human`, `task_notification` and others.
     case prompt([ContentBlock], origin: String?)
+    /// `system/compact_boundary`: the CLI summarized the conversation before this point. `trigger` is `manual` or `auto`.
+    case compaction(trigger: String?)
   }
 
   /// The tool_use id for a tool call; otherwise the message's uuid and the block's index, which a reload from disk keeps.
@@ -315,6 +317,11 @@ public struct Transcript: Sendable {
     case .result(let result):
       if parent == nil, turnIsOpen { turns[turns.count - 1].result = result }
     case .system(let subtype):
+      if subtype == "compact_boundary", parent == nil, turnIsOpen {
+        let trigger = (message.raw["compact_metadata"] ?? message.raw["compactMetadata"])?["trigger"]?.string
+        turns[turns.count - 1].items.append(TurnItem(id: "\(itemPrefix)#0", content: .compaction(trigger: trigger)))
+      }
+
       applyTaskFrame(subtype, message.raw)
     default:
       break

@@ -73,6 +73,7 @@ struct HistoryTests {
     #expect(transcript.turns[0].items.map(\.content) == [.text("Which one?"), .prompt([.text("Make it violet")], origin: "human"), .prompt([.text("<task-notification>done</task-notification>")], origin: "task_notification"), .text("Violet it is.")])
   }
 
+  /// The compaction's boundary stays in its turn as an item; the summary the CLI wrote for the model opens no turn.
   @Test func compactionSummaryIsNotAPrompt() throws {
     let file = FileManager.default.temporaryDirectory.appending(path: "claude-history-\(UUID().uuidString).jsonl")
     defer { try? FileManager.default.removeItem(at: file) }
@@ -80,7 +81,7 @@ struct HistoryTests {
     try write([
       ["type": "user", "uuid": "u1", "turnPosition": ["turnIndex": 1], "turnOrigin": "human", "message": ["role": "user", "content": "Build it"]],
       assistant("m1", ["type": "text", "text": "Working."]),
-      ["type": "system", "subtype": "compact_boundary", "uuid": "c1"],
+      ["type": "system", "subtype": "compact_boundary", "uuid": "c1", "compactMetadata": ["trigger": "auto", "preTokens": 182000]],
       ["type": "user", "uuid": "u2", "turnPosition": ["turnIndex": 2], "turnOrigin": "human", "isCompactSummary": true, "message": ["role": "user", "content": "This session is being continued from a previous conversation."]],
       assistant("m2", ["type": "text", "text": "Done."]),
       ["type": "user", "uuid": "u3", "turnPosition": ["turnIndex": 3], "turnOrigin": "human", "message": ["role": "user", "content": "Thanks"]]
@@ -89,7 +90,7 @@ struct HistoryTests {
     let transcript = try Transcript(contentsOf: file)
 
     #expect(transcript.turns.map { $0.prompt?.text } == ["Build it", "Thanks"])
-    #expect(transcript.turns[0].items.map(\.content) == [.text("Working."), .text("Done.")])
+    #expect(transcript.turns[0].items.map(\.content) == [.text("Working."), .compaction(trigger: "auto"), .text("Done.")])
   }
 
   /// CLI 2.1.219 to 2.1.246 marked a prompt with `origin` and wrote no `turnPosition`.
