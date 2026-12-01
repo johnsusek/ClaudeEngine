@@ -41,14 +41,17 @@ public final class LiveSession {
   @ObservationIgnored private var eventLoop: Task<Void, Never>?
   /// Writes the session's settings and turn end to the workspace's records.
   @ObservationIgnored private let saveRecord: @MainActor (Session) throws -> Void
+  /// Takes the account's plan usage, which every session shares.
+  @ObservationIgnored private let onPlanUsage: @MainActor (PlanUsage) -> Void
   /// Counts `get_settings` reads, so a reply that a newer read has overtaken is dropped.
   @ObservationIgnored private var appliedReads = 0
   @ObservationIgnored private var usageReads = 0
   /// Set once the first prompt went out for a title, so a second send before the title arrives asks for none.
   @ObservationIgnored private var titleRequested = false
 
-  init(options: SessionOptions, session: Session, hostServers: [HostServer], saveRecord: @escaping @MainActor (Session) throws -> Void) {
+  init(options: SessionOptions, session: Session, hostServers: [HostServer], onPlanUsage: @escaping @MainActor (PlanUsage) -> Void, saveRecord: @escaping @MainActor (Session) throws -> Void) {
     self.session = session
+    self.onPlanUsage = onPlanUsage
     self.saveRecord = saveRecord
     // A resumed session's history already holds its task calls.
     taskList = TaskList(session.transcript)
@@ -81,6 +84,7 @@ public final class LiveSession {
 
     await readApplied()
     Task { await readContextUsage() }
+    Task { await readPlanUsage() }
   }
 
   /// `value` is one of `initializeInfo.models`. It applies from the next request, also mid-turn.
@@ -205,6 +209,15 @@ public final class LiveSession {
     }
   }
 
+  /// Reads the plan limits, which the workspace keeps. Done at start and after every turn's result.
+  public func readPlanUsage() async {
+    do {
+      onPlanUsage(try await engine.usage())
+    } catch {
+      if isRunning { issues.append("Could not read the plan usage: \(error.localizedDescription)") }
+    }
+  }
+
   private func readContextUsage() async {
     usageReads += 1
     let read = usageReads
@@ -280,6 +293,7 @@ public final class LiveSession {
           await readApplied()
           await readContextUsage()
         }
+        Task { await readPlanUsage() }
       default:
         break
       }

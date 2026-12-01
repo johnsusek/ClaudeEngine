@@ -9,6 +9,8 @@ public final class Workspace {
   public private(set) var projects: [Project] = []
   /// Transcripts that failed to read on the last `reload`.
   public private(set) var unreadable: [URL] = []
+  /// The account's plan limits, as the live session that read them last reported.
+  public private(set) var planUsage: PlanUsage?
 
   @ObservationIgnored public let projectsDirectory: URL
   /// Where every running CLI registers itself as `<pid>.json`.
@@ -326,7 +328,7 @@ public final class Workspace {
   }
 
   private func makeLive(_ options: SessionOptions, _ session: Session) -> LiveSession {
-    LiveSession(options: options, session: session, hostServers: hostServers(session)) { [weak self] session in
+    LiveSession(options: options, session: session, hostServers: hostServers(session), onPlanUsage: { [weak self] in self?.planUsage = $0 }) { [weak self] session in
       // A pick still in flight when `close` forgot a blank session must not bring its record back.
       guard let self, sessionsById[session.id] != nil else { return }
 
