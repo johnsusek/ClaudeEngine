@@ -283,7 +283,7 @@ public struct Transcript: Sendable {
         if turns[turns.count - 1].prompt == nil, turns[turns.count - 1].items.isEmpty {
           turns[turns.count - 1].prompt = user.content
           turns[turns.count - 1].origin = message.raw["turnOrigin"]?.string
-        } else if !user.content.text.isEmpty {
+        } else if !user.content.text.isEmpty || user.content.contains(where: { if case .image = $0 { true } else { false } }) {
           turns[turns.count - 1].items.append(TurnItem(id: "\(itemPrefix)#0", content: .prompt(user.content, origin: message.raw["turnOrigin"]?.string)))
         }
       }

@@ -113,6 +113,21 @@ struct HistoryTests {
     #expect(transcript.turns.map(\.items.count) == [1, 1])
   }
 
+  /// An image pasted into a prompt the CLI took mid-turn is kept, also without text.
+  @Test func midTurnImagePromptIsKept() throws {
+    let image: JSONValue = ["type": "image", "source": ["type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="]]
+    var transcript = Transcript()
+
+    for frame: JSONValue in [
+      ["type": "user", "uuid": "u1", "isReplay": true, "message": ["role": "user", "content": "Go"]],
+      assistant("m1", ["type": "text", "text": "Going."]),
+      ["type": "user", "uuid": "u2", "isReplay": true, "message": ["role": "user", "content": [image]]]
+    ] { transcript.apply(try Message.decode(frame, from: try frame.encoded())) }
+
+    #expect(transcript.turns.count == 1)
+    #expect(transcript.turns[0].items.count == 2)
+  }
+
   /// A subagent's hand-back is a meta line that opens a turn; the stop hooks' summary ends a turn a busy process still holds.
   @Test func handBackOpensATurnAndStopHooksEndOne() throws {
     let file = FileManager.default.temporaryDirectory.appending(path: "claude-history-\(UUID().uuidString).jsonl")
