@@ -2,3 +2,4 @@
 .swiftpm/
 /notes/
 .DS_Store
+Package.resolved
