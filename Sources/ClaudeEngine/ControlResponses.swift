@@ -15,7 +15,8 @@ public struct InitializeInfo: Sendable, Decodable {
     public let model: String?
   }
 
-  public struct Model: Sendable, Decodable, Hashable {
+  /// Codable so an app can keep the last list for a conversation with no process running.
+  public struct Model: Sendable, Codable, Hashable {
     public let value: String
     public let displayName: String
     public let description: String

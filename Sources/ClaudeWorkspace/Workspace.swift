@@ -307,6 +307,13 @@ public final class Workspace {
     try save()
   }
 
+  /// Changes the settings a conversation's next launch passes, for one with no process running.
+  public func changeSettings(of session: Session, _ change: (inout SessionSettings) -> Void) throws {
+    change(&session.settings)
+    records[session.id, default: Record()].settings = session.settings
+    try save()
+  }
+
   public func setArchived(_ session: Session, _ isArchived: Bool) throws {
     records[session.id, default: Record()].isArchived = isArchived
     session.isArchived = isArchived
