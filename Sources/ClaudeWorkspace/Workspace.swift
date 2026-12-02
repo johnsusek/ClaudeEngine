@@ -139,6 +139,30 @@ public final class Workspace {
     return session
   }
 
+  /// Starts a new session holding `source`'s conversation up to and including the message `messageId`, with its history read.
+  /// The CLI writes the copy a moment after its process starts, so this waits up to five seconds for the file.
+  public func fork(_ source: Session, at messageId: String) async throws -> Session {
+    let session = try await start(in: source.workingDirectory, settings: source.settings) {
+      $0.resume = source.id
+      $0.forkSession = true
+      $0.resumeSessionAt = messageId
+    }
+
+    for _ in 0..<50 {
+      if let summary = await Self.summaries(of: [session.id], in: projectsDirectory).first {
+        apply(summary)
+        session.historyLoad = nil
+        try await loadHistory(session)
+        return session
+      }
+
+      try await Task.sleep(for: .milliseconds(100))
+    }
+
+    try? await close(session)
+    throw EngineError.forkNotWritten(sessionId: source.id)
+  }
+
   /// Closes the session's process. A session that never ran a turn has nothing on disk,
   /// so it also leaves the workspace and `records.json`.
   public func close(_ session: Session) async throws {
