@@ -112,15 +112,21 @@ public final class Workspace {
     session.settings = settings
     var options = launchOptions(for: session, configure)
     options.sessionId = session.id
-    session.live = makeLive(options, session)
-    session.historyLoad = Task {}
-    sessionsById[session.id] = session
 
     if parent != nil || settings != SessionSettings() {
       records[session.id] = Record(parentId: parent?.id, settings: settings)
-      try save()
+
+      do {
+        try save()
+      } catch {
+        records[session.id] = nil
+        throw error
+      }
     }
 
+    session.live = makeLive(options, session)
+    session.historyLoad = Task {}
+    sessionsById[session.id] = session
     rebuild()
 
     do {
@@ -197,11 +203,13 @@ public final class Workspace {
   /// Call it every second or so.
   public func readOwners() async {
     let owners = await Self.owners(in: sessionsDirectory)
-    let unknown = owners.keys.filter { sessionsById[$0] == nil }
+    let missingFiles = owners.keys.filter { sessionsById[$0]?.transcriptFile == nil && sessionsById[$0]?.live?.isRunning != true }
 
     // A new session has no transcript until its first message, so it is looked for again on each call until one appears.
-    if !unknown.isEmpty {
-      let summaries = await Self.summaries(of: unknown, in: projectsDirectory).filter { sessionsById[$0.id] == nil }
+    if !missingFiles.isEmpty {
+      let summaries = await Self.summaries(of: missingFiles, in: projectsDirectory).filter {
+        sessionsById[$0.id]?.transcriptFile == nil && sessionsById[$0.id]?.live?.isRunning != true
+      }
 
       if !summaries.isEmpty {
         summaries.forEach(apply)

@@ -444,6 +444,46 @@ struct WorkspaceTests {
     #expect(workspace.projects.isEmpty)
   }
 
+  @Test func failedRecordSaveLeavesNoSession() async throws {
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    try Data().write(to: recordsDirectory)
+
+    let workspace = try makeWorkspace()
+    let directory = FileManager.default.temporaryDirectory
+    await #expect(throws: (any Error).self) {
+      try await workspace.start(in: directory, settings: SessionSettings(effort: "high"))
+    }
+
+    try FileManager.default.removeItem(at: recordsDirectory)
+    let session = try await workspace.start(in: directory)
+    #expect(workspace.projects.flatMap(\.sessions).map(\.id) == [session.id])
+    try await workspace.close(session)
+  }
+
+  @Test func followsExternalOwnerOfLocallyStartedSession() async throws {
+    defer { try? FileManager.default.removeItem(at: root) }
+    let workspace = try makeWorkspace()
+    let directory = FileManager.default.temporaryDirectory
+    let session = try await workspace.start(in: directory)
+    let live = try #require(session.live)
+
+    try await live.send("local prompt")
+    try await until { session.transcript.turns.first?.status == .completed }
+    try await workspace.close(session)
+    try await until { !live.isRunning }
+
+    try writeTranscript(session.id, folder: "project", lines: [message(cwd: directory.path), ["type": "last-prompt", "lastPrompt": "external prompt"]], age: 0)
+    try FileManager.default.createDirectory(at: sessionsDirectory, withIntermediateDirectories: true)
+    let owner: JSONValue = ["pid": .number(Double(ProcessInfo.processInfo.processIdentifier)), "sessionId": .string(session.id), "status": "idle"]
+    try owner.encoded().write(to: sessionsDirectory.appending(path: "owner.json"))
+
+    await workspace.readOwners()
+    #expect(session.owner != nil)
+    #expect(session.transcriptFile != nil)
+    #expect(session.lastPrompt == "external prompt")
+  }
+
   @Test func streamingHoldsTheReplyUntilTheTranscriptHasIt() async throws {
     defer { try? FileManager.default.removeItem(at: root) }
     let workspace = try makeWorkspace()
