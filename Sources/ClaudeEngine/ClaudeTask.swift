@@ -99,6 +99,8 @@ extension Transcript {
         task.subagentType = raw["subagent_type"]?.string ?? task.subagentType
         task.workflowName = raw["workflow_name"]?.string ?? task.workflowName
         task.isBackground = raw["is_backgrounded"]?.bool ?? task.isBackground
+        task.status = .running
+        task.endedAt = nil
       }
     case "task_progress":
       updateTask(taskId: raw["task_id"]?.string, toolUseId: raw["tool_use_id"]?.string) { task in

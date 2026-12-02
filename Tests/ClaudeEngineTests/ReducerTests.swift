@@ -170,6 +170,26 @@ struct TranscriptTests {
     #expect(agent.messages.count == 1)
     #expect(transcript.messages.count == 2)
   }
+
+  @Test func stoppedAgentRunsAgainWhenResumed() throws {
+    var transcript = Transcript()
+    let launch: [JSONValue] = [
+      ["type": "assistant", "message": ["id": "m", "model": "x", "content": [["type": "tool_use", "id": "agent-1", "name": "Agent", "input": ["description": "Fix", "prompt": "Fix it"]]]], "parent_tool_use_id": nil],
+      ["type": "user", "message": ["content": [["type": "tool_result", "tool_use_id": "agent-1", "content": [["type": "text", "text": "launched"]]]]], "parent_tool_use_id": nil, "tool_use_result": ["status": "async_launched", "agentId": "abc"]]
+    ]
+    let resume: [JSONValue] = [
+      ["type": "assistant", "message": ["id": "m2", "model": "x", "content": [["type": "tool_use", "id": "send-1", "name": "SendMessage", "input": ["to": "abc", "message": "Resume"]]]], "parent_tool_use_id": nil],
+      ["type": "user", "message": ["content": [["type": "tool_result", "tool_use_id": "send-1", "content": [["type": "text", "text": "Resuming agent abc"]]]]], "parent_tool_use_id": nil, "tool_use_result": ["success": true, "resumedAgentId": "abc"]]
+    ]
+
+    for frame in launch { transcript.apply(try Message.decode(frame, from: try frame.encoded())) }
+    transcript.stopActiveTasks()
+    for frame in resume { transcript.apply(try Message.decode(frame, from: try frame.encoded())) }
+    let agent = try #require(transcript.task("agent-1"))
+
+    #expect(agent.status == .running)
+    #expect(agent.endedAt == nil)
+  }
 }
 
 extension TranscriptTests {

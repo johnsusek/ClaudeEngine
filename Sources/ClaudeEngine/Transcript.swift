@@ -298,6 +298,13 @@ public struct Transcript: Sendable {
           recordChange(by: toolCalls[index])
         }
 
+        // SendMessage to a stopped agent, as after a restart, runs it again under its old Agent call.
+        if !isError, let resumed = user.toolUseResult?["resumedAgentId"]?.string, let index = tasks.firstIndex(where: { $0.taskId == resumed }) {
+          tasks[index].status = .running
+          tasks[index].endedAt = nil
+          continue
+        }
+
         guard let index = tasks.firstIndex(where: { $0.id == toolUseId }) else { continue }
         let result = user.toolUseResult
         tasks[index].taskId = result?["agentId"]?.string ?? tasks[index].taskId
