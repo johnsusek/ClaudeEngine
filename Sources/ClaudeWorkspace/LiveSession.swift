@@ -125,15 +125,13 @@ public final class LiveSession {
 
   @discardableResult
   public func send(_ text: String, uuid: String = UUID().uuidString.lowercased()) async throws -> String {
-    let sent = try await engine.send(text, uuid: uuid)
-    requestTitle(for: text)
-    session?.lastPrompt = text
-    return sent
+    try await send([.text(text)], uuid: uuid)
   }
 
+  /// The CLI's echo of the message carries `uuid`.
   @discardableResult
-  public func send(_ blocks: [InputBlock]) async throws -> String {
-    let sent = try await engine.send(blocks)
+  public func send(_ blocks: [InputBlock], uuid: String = UUID().uuidString.lowercased()) async throws -> String {
+    let sent = try await engine.send(blocks, uuid: uuid)
     let texts = blocks.compactMap { block in
       guard case .text(let text) = block else { return nil as String? }
       return text
