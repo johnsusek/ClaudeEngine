@@ -260,8 +260,11 @@ public actor ClaudeSession {
   /// Reloads plugins, skills and their MCP servers from disk after installs or edits.
   @discardableResult
   public func reloadPlugins() async throws -> PluginReload {
+    let changes = commandChanges
     let reload = try decode(PluginReload.self, from: try await request("reload_plugins"), subtype: "reload_plugins")
-    commands = reload.commands
+
+    if commandChanges == changes { commands = reload.commands }
+
     return reload
   }
 
@@ -412,6 +415,7 @@ public actor ClaudeSession {
 
       if case .system("commands_changed") = message.kind, let changed = try? message.raw["commands"]?.decode([SlashCommand].self) {
         commands = changed
+        commandChanges += 1
       }
 
       eventSink.yield(.message(message))
