@@ -64,6 +64,36 @@ struct HistoryTests {
     #expect(updated?.task("worker")?.messages.compactMap(\.uuid) == ["first", "second"])
   }
 
+  @Test func readsForkHistoryThroughItsMessage() throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: "claude-history-\(UUID().uuidString)")
+    let file = directory.appending(path: "session.jsonl")
+    let folder = directory.appending(path: "session/subagents")
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    func stamped(_ line: JSONValue, _ second: Int) -> JSONValue {
+      guard case .object(var fields) = line else { return line }
+
+      fields["timestamp"] = .string("2026-12-03T10:00:0\(second).000Z")
+      return .object(fields)
+    }
+
+    try write([
+      stamped(["type": "user", "uuid": "ask", "message": ["role": "user", "content": "Read"]], 0),
+      stamped(assistant("call", ["type": "tool_use", "id": "worker", "name": "Agent", "input": ["description": "Read files"]]), 1),
+      stamped(assistant("late", ["type": "tool_use", "id": "later", "name": "Agent", "input": ["description": "Later"]]), 4)
+    ], to: file)
+    try write([stamped(assistant("early", ["type": "text", "text": "Reading"]), 0), stamped(assistant("after", ["type": "text", "text": "Read"]), 3)], to: folder.appending(path: "worker.jsonl"))
+    try Data(#"{"toolUseId":"worker","spawnDepth":1,"finished":false}"#.utf8).write(to: folder.appending(path: "worker.meta.json"))
+    try write([stamped(assistant("orphan", ["type": "text", "text": "Later"]), 5)], to: folder.appending(path: "later.jsonl"))
+    try Data(#"{"toolUseId":"later","spawnDepth":1,"finished":false}"#.utf8).write(to: folder.appending(path: "later.meta.json"))
+
+    let fork = try TranscriptHistoryReader.read(file, through: "call")
+    #expect(fork.messages.compactMap(\.uuid) == ["ask", "call"])
+    #expect(fork.task("worker")?.messages.compactMap(\.uuid) == ["early"])
+    #expect(fork.task("later") == nil)
+    #expect(throws: EngineError.self) { try TranscriptHistoryReader.read(file, through: "missing") }
+  }
+
   @Test func rebuildsTurnsToolCallsAndSubagents() throws {
     let root = FileManager.default.temporaryDirectory.appending(path: "claude-history-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: root) }

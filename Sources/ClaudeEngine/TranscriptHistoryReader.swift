@@ -55,8 +55,18 @@ public struct TranscriptHistoryReader: Sendable {
   private var mainTail: [Transcript.HistoryEntry] = []
   private var agents: [URL: Agent] = [:]
   private var ownership: Ownership?
+  private var forkPoint: String?
+  private var forkDate: Date?
 
   public init() {}
+
+  /// The history of `file` up to and including the message `messageId`, which a fork at that message starts with.
+  /// The CLI writes a fork's own transcript only with its first prompt.
+  public static func read(_ file: URL, through messageId: String) throws -> Transcript {
+    var reader = TranscriptHistoryReader()
+    reader.forkPoint = messageId
+    return try reader.update(file, ownership: Ownership(leavesLastTurnOpen: false, keepsAgentsActive: false)) ?? Transcript()
+  }
 
   /// Returns nil when the files and the owner's state have stayed the same since the last read.
   public mutating func read(_ file: URL, leavesLastTurnOpen: Bool, keepsAgentsActive: Bool) throws -> Transcript? {
@@ -72,8 +82,17 @@ public struct TranscriptHistoryReader: Sendable {
     if let batch = try cursor.read(file, parent: nil) {
       if batch.replacesFile { main = MainThread() }
 
-      main.apply(batch.entries)
-      mainTail = batch.tail
+      if let forkPoint {
+        let entries = batch.entries + batch.tail
+        guard let end = entries.firstIndex(where: { $0.message?.uuid == forkPoint }) else { throw EngineError.forkPointMissing(messageId: forkPoint) }
+
+        main.apply(Array(entries[...end]))
+        forkDate = entries[end].message?.timestamp
+      } else {
+        main.apply(batch.entries)
+        mainTail = batch.tail
+      }
+
       changed = true
     }
 
@@ -119,8 +138,14 @@ public struct TranscriptHistoryReader: Sendable {
       let rightDepth = right.value.meta.spawnDepth ?? 0
       return leftDepth == rightDepth ? left.key.path < right.key.path : leftDepth < rightDepth
     }).map(\.value) {
-      for entry in agent.entries { entry.message.map { snapshot.transcript.apply($0) } }
-      for entry in agent.tail { entry.message.map { snapshot.transcript.apply($0) } }
+      // A fork holds only the agents its history started, as far as they had come by the fork's message.
+      if forkPoint != nil, !snapshot.transcript.tasks.contains(where: { $0.id == agent.meta.toolUseId }) { continue }
+
+      for case let message? in (agent.entries + agent.tail).map(\.message) {
+        if let forkDate, let date = message.timestamp, date > forkDate { break }
+
+        snapshot.transcript.apply(message)
+      }
 
       if agent.meta.finished == true, let index = snapshot.transcript.tasks.firstIndex(where: { $0.id == agent.meta.toolUseId }), snapshot.transcript.tasks[index].status.isActive, !snapshot.waiting.contains(snapshot.transcript.tasks[index].taskId ?? "") {
         snapshot.transcript.tasks[index].status = .completed

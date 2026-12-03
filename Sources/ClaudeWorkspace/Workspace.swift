@@ -141,43 +141,20 @@ public final class Workspace {
     return session
   }
 
-  /// Starts a new session holding `source`'s conversation up to and including the message `messageId`, with its history read.
-  /// The CLI writes the copy a moment after its process starts, so this waits up to five seconds for the file.
+  /// Starts a new session holding `source`'s conversation up to and including the message `messageId`, with that history read.
   public func fork(_ source: Session, at messageId: String, configure: (inout SessionOptions) -> Void = { _ in }) async throws -> Session {
+    guard let file = source.transcriptFile else { throw EngineError.forkPointMissing(messageId: messageId) }
+
+    let history = try await Self.history(of: file, through: messageId)
     let session = try await start(in: source.workingDirectory, settings: source.settings) {
       configure(&$0)
       $0.resume = source.id
       $0.forkSession = true
       $0.resumeSessionAt = messageId
     }
-
-    do {
-      var size: Int?
-
-      for _ in 0..<50 {
-        try await Task.sleep(for: .milliseconds(100))
-
-        // The copy is complete once its file stops growing between two polls.
-        guard let summary = await Self.summaries(of: [session.id], in: projectsDirectory).first else { continue }
-
-        let current = (try? FileManager.default.attributesOfItem(atPath: summary.file.path)[.size] as? NSNumber)?.intValue
-        guard current == size else {
-          size = current
-          continue
-        }
-
-        apply(summary)
-        session.historyLoad = nil
-        try await loadHistory(session)
-        session.live?.seedTasks()
-        return session
-      }
-
-      throw EngineError.forkNotWritten(sessionId: source.id)
-    } catch {
-      try? await close(session)
-      throw error
-    }
+    session.transcript = history
+    session.live?.seedTasks()
+    return session
   }
 
   /// Closes the session's process. A session that never ran a turn has nothing on disk,
@@ -271,7 +248,7 @@ public final class Workspace {
 
   /// Adds the sessions other processes started since the last scan, marks the sessions another process has open,
   /// and re-reads the history of each one already read here whose transcript changed, or whose process went idle, busy or away.
-  /// Call it every second or so.
+  /// Call it when a file in `sessionsDirectory` or `projectsDirectory` changes, or a registered process exits.
   public func readOwners() async {
     let owners = await Self.owners(in: sessionsDirectory)
     let missingFiles = owners.keys.filter { sessionsById[$0]?.transcriptFile == nil && sessionsById[$0]?.live?.isRunning != true }
@@ -527,6 +504,9 @@ public final class Workspace {
     let transcript = try reader.read(file, leavesLastTurnOpen: leavesLastTurnOpen, keepsAgentsActive: keepsAgentsActive)
     return (transcript, reader)
   }
+
+  @concurrent
+  private static func history(of file: URL, through messageId: String) async throws -> Transcript { try TranscriptHistoryReader.read(file, through: messageId) }
 
   @concurrent
   private static func summary(of file: URL) async -> TranscriptSummary? { try? TranscriptSummary.read(file) }

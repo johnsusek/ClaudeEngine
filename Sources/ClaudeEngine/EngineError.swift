@@ -21,8 +21,8 @@ public enum EngineError: Error, Sendable, Equatable {
   case missingArgument(String)
   /// Another process, such as `claude` in a terminal, has the session open.
   case openElsewhere(pid: Int32)
-  /// The CLI started a fork of this session but wrote no transcript for it.
-  case forkNotWritten(sessionId: String)
+  /// A fork names a message its source transcript does not hold.
+  case forkPointMissing(messageId: String)
 }
 
 extension EngineError: LocalizedError {
@@ -40,7 +40,7 @@ extension EngineError: LocalizedError {
     case .historyLine(let file, let line, let reason): "Line \(line) of \(file) is unreadable: \(reason)"
     case .missingArgument(let key): "Missing argument: \(key)"
     case .openElsewhere(let pid): "Another process (pid \(pid)) has this session open."
-    case .forkNotWritten(let sessionId): "claude wrote no transcript for the fork of session \(sessionId)."
+    case .forkPointMissing(let messageId): "The conversation has no message \(messageId) to fork at."
     }
   }
 }
