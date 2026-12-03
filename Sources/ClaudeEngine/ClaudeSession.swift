@@ -55,6 +55,12 @@ public actor ClaudeSession {
   private let hostServers: [HostServer]
   private var transport: Transport?
   private var started = false
+  /// Set by `close()`, so a `start()` still locating or launching the CLI stops instead of leaving it running.
+  private var isClosing = false
+  /// Counts `commands_changed` messages, so a reply that carries an older list does not overwrite a newer one.
+  private var commandChanges = 0
+  /// Requests given up by timeout or cancellation, whose late replies are expected.
+  private var abandoned: Set<String> = []
   private var pending: [String: PendingRequest] = [:]
   /// Handler tasks answering CLI requests, by request id.
   private var hostTasks: [String: Task<Void, Never>] = [:]
@@ -108,7 +114,10 @@ public actor ClaudeSession {
       }
     }
 
-    guard let installation else { throw EngineError.notRunning }
+    guard let installation, !isClosing else {
+      processExited(status: nil, error: EngineError.notRunning)
+      throw EngineError.notRunning
+    }
 
     transport = try await Transport.launch(
       executable: installation.executable,
@@ -120,10 +129,19 @@ public actor ClaudeSession {
       onExit: { [weak self] status, error in await self?.processExited(status: status, error: error) }
     )
 
+    if isClosing {
+      await close()
+      throw EngineError.notRunning
+    }
+
+    let changes = commandChanges
+
     do {
       let info = try decode(InitializeInfo.self, from: try await request("initialize", hostServers.isEmpty ? [:] : ["sdkMcpServers": .array(hostServers.map { .string($0.name) })]), subtype: "initialize")
       initializeInfo = info
-      commands = info.commands
+
+      if commandChanges == changes { commands = info.commands }
+
       return info
     } catch {
       transport?.terminate()
@@ -303,24 +321,39 @@ public actor ClaudeSession {
     body["subtype"] = .string(subtype)
     let frame: JSONValue = ["type": "control_request", "request_id": .string(requestId), "request": .object(body)]
 
-    return try await withCheckedThrowingContinuation { continuation in
-      let timeoutTask = Task { [weak self] in
-        try? await Task.sleep(for: timeout)
-        guard !Task.isCancelled else { return }
-        await self?.fail(requestId, with: EngineError.timeout(subtype: subtype))
-      }
-      pending[requestId] = PendingRequest(subtype: subtype, continuation: continuation, timeout: timeoutTask)
+    return try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { continuation in
+        guard !Task.isCancelled else { return continuation.resume(throwing: CancellationError()) }
 
-      do {
-        try transport.send(frame)
-      } catch {
-        fail(requestId, with: error)
+        let timeoutTask = Task { [weak self] in
+          try? await Task.sleep(for: timeout)
+          guard !Task.isCancelled else { return }
+          await self?.abandon(requestId, with: EngineError.timeout(subtype: subtype))
+        }
+        pending[requestId] = PendingRequest(subtype: subtype, continuation: continuation, timeout: timeoutTask)
+
+        do {
+          try transport.send(frame)
+        } catch {
+          fail(requestId, with: error)
+        }
       }
+    } onCancel: {
+      Task { [weak self] in await self?.abandon(requestId, with: CancellationError()) }
     }
+  }
+
+  /// Gives up on a request the CLI may still answer.
+  private func abandon(_ requestId: String, with error: any Error) {
+    guard pending[requestId] != nil else { return }
+
+    abandoned.insert(requestId)
+    fail(requestId, with: error)
   }
 
   /// Closes stdin and waits for the CLI to exit, terminating it after `timeout`.
   public func close(timeout: Duration = .seconds(10)) async {
+    isClosing = true
     guard let transport else { return }
     transport.finishInput()
 
