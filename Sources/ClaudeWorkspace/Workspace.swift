@@ -143,8 +143,9 @@ public final class Workspace {
 
   /// Starts a new session holding `source`'s conversation up to and including the message `messageId`, with its history read.
   /// The CLI writes the copy a moment after its process starts, so this waits up to five seconds for the file.
-  public func fork(_ source: Session, at messageId: String) async throws -> Session {
+  public func fork(_ source: Session, at messageId: String, configure: (inout SessionOptions) -> Void = { _ in }) async throws -> Session {
     let session = try await start(in: source.workingDirectory, settings: source.settings) {
+      configure(&$0)
       $0.resume = source.id
       $0.forkSession = true
       $0.resumeSessionAt = messageId
@@ -168,6 +169,7 @@ public final class Workspace {
         apply(summary)
         session.historyLoad = nil
         try await loadHistory(session)
+        session.live?.seedTasks()
         return session
       }
 

@@ -56,6 +56,9 @@ public final class LiveSession {
   /// Set once the first prompt went out for a title, so a second send before the title arrives asks for none.
   @ObservationIgnored private var titleRequested = false
 
+  /// Takes the task list from the history, for a fork whose history is read after its process started.
+  func seedTasks() { taskList = TaskList(session?.transcript ?? Transcript()) }
+
   init(options: SessionOptions, session: Session, hostServers: [HostServer], onPlanUsage: @escaping @MainActor (PlanUsage) -> Void, saveRecord: @escaping @MainActor (Session) throws -> Void) {
     self.session = session
     self.onPlanUsage = onPlanUsage
