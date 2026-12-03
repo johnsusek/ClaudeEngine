@@ -32,10 +32,10 @@ extension Transcript {
         apply(message)
 
         // The agent's hand-back of its report ends the wait too; the notice that follows it is often never delivered.
-        if case .user(let user) = message.kind, let notice = user.content.text.firstMatch(of: /<task-id>([^<]+)<\/task-id>[\s\S]*?<summary>([^<]*)<\/summary>/) {
-          if notice.2.hasSuffix("is waiting on its own background work") { waiting.insert(String(notice.1)) } else { waiting.remove(String(notice.1)) }
-        } else if case .user(let user) = message.kind, let handback = user.content.text.firstMatch(of: /<agent-message from="([^"]+)">/) {
-          waiting.remove(String(handback.1))
+        if let handback = Handback(origin: message.raw["origin"]) {
+          waiting.remove(handback.agentId)
+        } else if case .user(let user) = message.kind, let notice = user.content.text.firstMatch(of: /<task-id>([^<]+)<\/task-id>[\s\S]*?<summary>([^<]*)<\/summary>/) {
+          if EnglishMarkers.isWaitingOnBackgroundWork(String(notice.2)) { waiting.insert(String(notice.1)) } else { waiting.remove(String(notice.1)) }
         }
       }
 
@@ -140,12 +140,14 @@ extension Transcript {
     if parentToolUseId == nil, line["type"]?.string == "system", line["subtype"]?.string == "stop_hook_summary" { return HistoryEntry(endsTurn: true) }
     if parentToolUseId == nil, line["type"]?.string == "system", line["subtype"]?.string == "compact_boundary" { return HistoryEntry(message: try Message.decode(line, from: data)) }
 
-    // A message the user sent while a turn ran, or a task's notice, is kept only as an attachment line; it reads as the echo of a prompt taken mid-turn.
+    // A message the user sent while a turn ran, a task's notice, or a subagent's hand-back, is kept only as an attachment line;
+    // it reads as the echo of a prompt taken mid-turn.
     if let queued = line["attachment"], line["type"]?.string == "attachment", queued["type"]?.string == "queued_command" {
       let isNotice = queued["commandMode"]?.string == "task-notification"
-      guard parentToolUseId == nil, queued["humanTurn"]?.bool == true || isNotice, let prompt = queued["prompt"] else { return nil }
+      let isHandback = queued["origin"]?["handback"]?.bool == true
+      guard parentToolUseId == nil, queued["humanTurn"]?.bool == true || isNotice || isHandback, let prompt = queued["prompt"] else { return nil }
 
-      let frame: JSONValue = ["type": "user", "message": ["role": "user", "content": prompt], "uuid": line["uuid"] ?? .null, "timestamp": line["timestamp"] ?? .null, "parent_tool_use_id": .null, "isReplay": true, "turnOrigin": isNotice ? "task_notification" : "human"]
+      let frame: JSONValue = ["type": "user", "message": ["role": "user", "content": prompt], "uuid": line["uuid"] ?? .null, "timestamp": line["timestamp"] ?? .null, "parent_tool_use_id": .null, "isReplay": true, "turnOrigin": isNotice ? "task_notification" : isHandback ? "peer" : "human", "origin": queued["origin"] ?? .null]
       return HistoryEntry(message: try Message.decode(frame, from: try frame.encoded()))
     }
 

@@ -73,6 +73,27 @@ struct HistoryTests {
     #expect(transcript.turns[0].items.map(\.content) == [.text("Which one?"), .prompt([.text("Make it violet")], origin: "human"), .prompt([.text("<task-notification>done</task-notification>")], origin: "task_notification"), .text("Violet it is.")])
   }
 
+  /// A subagent that hands back while a turn runs leaves only a queued attachment, which becomes a prompt item carrying the report.
+  @Test func handBackMidTurnIsAPromptItem() throws {
+    let file = FileManager.default.temporaryDirectory.appending(path: "claude-history-\(UUID().uuidString).jsonl")
+    defer { try? FileManager.default.removeItem(at: file) }
+    let text = "<agent-message from=\"a75\">\n[Subagent hand-back] The report follows:\n  No file written.\n</agent-message>"
+    let origin: JSONValue = ["kind": "peer", "from": "a75", "senderTaskId": "a75", "name": "general-purpose", "handback": true, "handbackReportText": "No file written."]
+
+    try write([
+      ["type": "user", "uuid": "u1", "turnPosition": ["turnIndex": 1], "turnOrigin": "human", "message": ["role": "user", "content": "Check it"]],
+      assistant("m1", ["type": "text", "text": "Checking."]),
+      ["type": "attachment", "uuid": "q1", "isMeta": true, "attachment": ["type": "queued_command", "prompt": .string(text), "commandMode": "prompt", "origin": origin]],
+      assistant("m2", ["type": "text", "text": "It wrote nothing."])
+    ], to: file)
+
+    let transcript = try Transcript(contentsOf: file)
+
+    #expect(transcript.turns.count == 1)
+    #expect(transcript.turns[0].items.map(\.content)[1] == .prompt([.text(text)], origin: "peer", handback: Handback(origin: origin)))
+    #expect(Handback(origin: origin)?.report == "No file written.")
+  }
+
   /// The compaction's boundary stays in its turn as an item; the summary the CLI wrote for the model opens no turn.
   @Test func compactionSummaryIsNotAPrompt() throws {
     let file = FileManager.default.temporaryDirectory.appending(path: "claude-history-\(UUID().uuidString).jsonl")
@@ -138,7 +159,7 @@ struct HistoryTests {
       assistant("m1", ["type": "text", "text": "Spawned."]),
       ["type": "system", "subtype": "stop_hook_summary", "uuid": "s1"],
       ["type": "user", "uuid": "u2", "isMeta": true, "message": ["role": "user", "content": "<system-reminder>tools</system-reminder>"]],
-      ["type": "user", "uuid": "u3", "isMeta": true, "turnPosition": ["turnIndex": 2], "turnOrigin": "peer", "origin": ["kind": "peer", "handback": true], "message": ["role": "user", "content": "<agent-message from=\"x1\">report</agent-message>"]],
+      ["type": "user", "uuid": "u3", "isMeta": true, "turnPosition": ["turnIndex": 2], "turnOrigin": "peer", "origin": ["kind": "peer", "senderTaskId": "x1", "handback": true, "handbackReportText": "report"], "message": ["role": "user", "content": "<agent-message from=\"x1\">report</agent-message>"]],
       assistant("m2", ["type": "text", "text": "Got it."]),
       ["type": "system", "subtype": "stop_hook_summary", "uuid": "s2"]
     ], to: file)
@@ -147,6 +168,8 @@ struct HistoryTests {
 
     #expect(transcript.turns.map { $0.prompt?.text } == ["Spawn", "<agent-message from=\"x1\">report</agent-message>"])
     #expect(transcript.turns.map(\.origin) == ["human", "peer"])
+    #expect(transcript.turns.last?.handback?.agentId == "x1")
+    #expect(transcript.turns.last?.handback?.report == "report")
     #expect(transcript.turns.last?.status != .running)
   }
 
@@ -177,7 +200,7 @@ struct HistoryTests {
     try write(opening + [notice("Agent \"Wait\" finished", turn: 3)], to: file)
     #expect(try Transcript(contentsOf: file, keepsAgentsActive: true).task("a1")?.status == .completed)
 
-    let handback: JSONValue = ["type": "user", "uuid": "h1", "isMeta": true, "turnPosition": ["turnIndex": 3], "turnOrigin": "peer", "origin": ["kind": "peer", "handback": true], "message": ["role": "user", "content": "<agent-message from=\"x1\">Done.</agent-message>"]]
+    let handback: JSONValue = ["type": "user", "uuid": "h1", "isMeta": true, "turnPosition": ["turnIndex": 3], "turnOrigin": "peer", "origin": ["kind": "peer", "senderTaskId": "x1", "handback": true, "handbackReportText": "Done."], "message": ["role": "user", "content": "<agent-message from=\"x1\">Done.</agent-message>"]]
     try write(opening + [handback], to: file)
     #expect(try Transcript(contentsOf: file, keepsAgentsActive: true).task("a1")?.status == .completed)
   }

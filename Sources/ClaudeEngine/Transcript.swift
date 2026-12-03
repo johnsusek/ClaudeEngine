@@ -77,9 +77,48 @@ public struct ToolCall: Sendable, Identifiable {
   public internal(set) var startedAt: Date?
   /// The date on the frame that carried the result.
   public internal(set) var endedAt: Date?
+  /// What the CLI says kept the call from running to its end: `user-rejected`, `permission-rule`, `automode-blocked`,
+  /// `automode-unavailable`, `automode-parsing-error`, `interrupted` or `cancelled`. Nil for a call that ran.
+  public internal(set) var nonExecution: String?
+  /// The `_meta` the call's MCP tool returned with its result.
+  public internal(set) var meta: JSONValue?
 
   public var status: Status { result == nil ? .running : isError ? .failed : .completed }
   public var duration: Duration? { Duration(from: startedAt, to: endedAt) }
+}
+
+extension ToolCall {
+  public enum Halt: Sendable {
+    /// Refused before it ran: by the user, a rule, a hook or the auto mode classifier.
+    case denied
+    /// Interrupted, or cancelled before it ran.
+    case stopped
+  }
+
+  /// Why a failed call did not run to its end. Nil for a call that ran and failed.
+  public var halt: Halt? {
+    guard isError, let nonExecution else { return nil }
+
+    // A call the user stopped while it ran is recorded as `user-rejected`, like a refusal at the prompt.
+    if nonExecution == "interrupted" || nonExecution == "cancelled" || (nonExecution == "user-rejected" && EnglishMarkers.isStopWhileRunning(result?.text ?? "")) { return .stopped }
+
+    return .denied
+  }
+}
+
+/// A subagent's final report, handed back as a prompt whose `origin` says `handback`.
+public struct Handback: Sendable, Hashable {
+  /// The agent's task id, which `ClaudeTask.taskId` holds.
+  public let agentId: String
+  /// The report as the agent wrote it, without the CLI's framing. Empty in transcripts of CLIs that kept no report apart, 2.1.295 and earlier.
+  public let report: String
+
+  init?(origin: JSONValue?) {
+    guard origin?["handback"]?.bool == true, let agentId = origin?["senderTaskId"]?.string else { return nil }
+
+    self.agentId = agentId
+    report = origin?["handbackReportText"]?.string ?? ""
+  }
 }
 
 /// One piece of a turn's main-thread content.
@@ -91,8 +130,9 @@ public struct TurnItem: Sendable, Hashable, Identifiable {
     case thinking(String)
     /// An id into `Transcript.toolCalls`.
     case toolCall(String)
-    /// A prompt the CLI took while the turn was running, and where it came from when the CLI says: `human`, `task_notification` and others.
-    case prompt([ContentBlock], origin: String?)
+    /// A prompt the CLI took while the turn was running, where it came from when the CLI says (`human`, `task_notification` and others),
+    /// and the report it hands back when a subagent sent it.
+    case prompt([ContentBlock], origin: String?, handback: Handback? = nil)
     /// `system/compact_boundary`: the CLI summarized the conversation before this point. `trigger` is `manual` or `auto`.
     case compaction(trigger: String?)
   }
@@ -116,6 +156,8 @@ public struct Turn: Sendable, Identifiable {
   public internal(set) var prompt: [ContentBlock]?
   /// Where the prompt came from when the CLI records it: `human`, `task_notification`, `scheduled`, `peer` and others.
   public internal(set) var origin: String?
+  /// The report the prompt hands back when a subagent sent it.
+  public internal(set) var handback: Handback?
   /// Indices into `Transcript.messages`.
   public internal(set) var messageRange: Range<Int>
   /// Main-thread tool calls in order, as ids into `Transcript.toolCalls`.
@@ -280,11 +322,14 @@ public struct Transcript: Sendable {
       }
     case .user(let user):
       if parent == nil, message.raw["isReplay"]?.bool == true, turnIsOpen {
+        let handback = Handback(origin: message.raw["origin"])
+
         if turns[turns.count - 1].prompt == nil, turns[turns.count - 1].items.isEmpty {
           turns[turns.count - 1].prompt = user.content
           turns[turns.count - 1].origin = message.raw["turnOrigin"]?.string
+          turns[turns.count - 1].handback = handback
         } else if !user.content.text.isEmpty || user.content.contains(where: { if case .image = $0 { true } else { false } }) {
-          turns[turns.count - 1].items.append(TurnItem(id: "\(itemPrefix)#0", content: .prompt(user.content, origin: message.raw["turnOrigin"]?.string)))
+          turns[turns.count - 1].items.append(TurnItem(id: "\(itemPrefix)#0", content: .prompt(user.content, origin: message.raw["turnOrigin"]?.string, handback: handback)))
         }
       }
 
@@ -295,6 +340,8 @@ public struct Transcript: Sendable {
           toolCalls[index].output = user.toolUseResult
           toolCalls[index].lineDelta = isError ? nil : LineDelta(output: user.toolUseResult)
           toolCalls[index].endedAt = message.timestamp
+          toolCalls[index].nonExecution = user.nonExecution[toolUseId]
+          toolCalls[index].meta = user.toolMeta
           recordChange(by: toolCalls[index])
         }
 
@@ -311,12 +358,14 @@ public struct Transcript: Sendable {
 
         if isError {
           tasks[index].status = .failed
-          tasks[index].summary = agentReport(content.text)
+          tasks[index].summary = content.text.trimmingCharacters(in: .whitespacesAndNewlines)
         } else if result?["status"]?.string == "async_launched" {
           tasks[index].isBackground = true
         } else {
           tasks[index].status = .completed
-          tasks[index].summary = agentReport(content.text)
+          // The result's own content holds the report without the hand-back framing; a host harness adds a block of tool names.
+          let blocks = (result?["content"]?.array ?? []).compactMap { $0["text"]?.string }.filter { !$0.hasPrefix("<tools-used-before-summary>") }
+          tasks[index].summary = blocks.joined(separator: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
         tasks[index].settleEnd(at: latestDate)
@@ -334,17 +383,4 @@ public struct Transcript: Sendable {
       break
     }
   }
-}
-
-/// An Agent call's result as the agent wrote it, without what a host harness wraps around it: a leading
-/// `<tools-used-before-summary>` tag, and a hand-back preamble ending "The report follows:" whose report lines are indented by two spaces.
-public func agentReport(_ text: String) -> String {
-  var report = text.replacing(/<tools-used-before-summary>[\s\S]*?<\/tools-used-before-summary>/, with: "")
-
-  if let preamble = report.firstRange(of: "[Subagent hand-back]"), let end = report[preamble.upperBound...].firstRange(of: "The report follows:") {
-    let body = report[end.upperBound...].drop { $0 == " " }.drop { $0 == "\n" }
-    report = body.split(separator: "\n", omittingEmptySubsequences: false).map { $0.hasPrefix("  ") ? $0.dropFirst(2) : $0 }.joined(separator: "\n")
-  }
-
-  return report.trimmingCharacters(in: .whitespacesAndNewlines)
 }

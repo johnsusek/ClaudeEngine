@@ -157,7 +157,8 @@ struct TranscriptTests {
     let frames: [JSONValue] = [
       ["type": "assistant", "message": ["id": "m", "model": "x", "content": [["type": "tool_use", "id": "agent-1", "name": "Agent", "input": ["description": "Look", "prompt": "Find it", "subagent_type": "Explore"]]]], "parent_tool_use_id": nil],
       ["type": "assistant", "message": ["id": "m2", "model": "x", "content": [["type": "text", "text": "searching"]]], "parent_tool_use_id": "agent-1"],
-      ["type": "user", "message": ["content": [["type": "tool_result", "tool_use_id": "agent-1", "content": [["type": "text", "text": "Found it"]]]]], "parent_tool_use_id": nil, "tool_use_result": ["status": "completed", "agentId": "abc"]]
+      ["type": "user", "message": ["content": [["type": "tool_result", "tool_use_id": "agent-1", "content": [["type": "text", "text": "[Subagent hand-back] The text below is the final report of a subagent this session delegated to. The report follows:\n  Found it\nagentId: abc"]]]]], "parent_tool_use_id": nil,
+       "tool_use_result": ["status": "completed", "agentId": "abc", "content": [["type": "text", "text": "<tools-used-before-summary>Grep</tools-used-before-summary>\n"], ["type": "text", "text": "Found it"]]]]
     ]
 
     for frame in frames { transcript.apply(try Message.decode(frame, from: try frame.encoded())) }

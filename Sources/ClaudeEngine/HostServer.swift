@@ -43,7 +43,9 @@ public struct HostServer: Sendable {
         let images: [JSONValue] = result.images.map { ["type": "image", "data": .string($0.data.base64EncodedString()), "mimeType": .string($0.mimeType)] }
         // The CLI keeps an empty text block in the transcript, so an image-only result sends none.
         let text: [JSONValue] = result.text.isEmpty && !images.isEmpty ? [] : [["type": "text", "text": .string(result.text)]]
-        return ["jsonrpc": "2.0", "id": id, "result": ["content": .array(text + images)]]
+        var payload: [String: JSONValue] = ["content": .array(text + images)]
+        payload["_meta"] = result.meta
+        return ["jsonrpc": "2.0", "id": id, "result": .object(payload)]
       } catch {
         return ["jsonrpc": "2.0", "id": id, "result": ["content": [["type": "text", "text": .string(error.localizedDescription)]], "isError": true]]
       }
@@ -83,10 +85,13 @@ public struct HostTool: Sendable {
 public struct HostToolResult: Sendable, ExpressibleByStringInterpolation {
   public var text: String
   public var images: [HostToolImage]
+  /// MCP `_meta` for the host, which the model never sees. The CLI hands it back on the call's result, as `ToolCall.meta`.
+  public var meta: JSONValue?
 
-  public init(_ text: String, images: [HostToolImage] = []) {
+  public init(_ text: String, images: [HostToolImage] = [], meta: JSONValue? = nil) {
     self.text = text
     self.images = images
+    self.meta = meta
   }
 
   public init(stringLiteral value: String) { self.init(value) }

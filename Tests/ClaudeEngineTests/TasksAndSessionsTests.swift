@@ -130,11 +130,3 @@ extension SessionTests {
   }
 }
 
-@Test func agentReportsDropTheHarnessWrapping() {
-  let wrapped = "<tools-used-before-summary>Glob, Grep</tools-used-before-summary>\n  \n[Subagent hand-back] The text below is the final report of a subagent. The report follows:\n  There are 3 functions:\n  \n    1. `main`"
-
-  #expect(agentReport(wrapped) == "There are 3 functions:\n\n  1. `main`")
-  #expect(agentReport("<tools-used-before-summary>Read</tools-used-before-summary>\nDone.") == "Done.")
-  #expect(agentReport("  Plain report, untouched.\n  Second line") == "Plain report, untouched.\n  Second line")
-}
-

@@ -152,13 +152,20 @@ public struct UserMessage: Sendable, Decodable {
   public let content: [ContentBlock]
   public let parentToolUseId: String?
   public let toolUseResult: JSONValue?
+  /// Why calls this message answers did not run to their end, by tool_use id, as `ToolCall.nonExecution` reads.
+  public let nonExecution: [String: String]
+  /// The `_meta` an MCP tool returned with its result.
+  public let toolMeta: JSONValue?
 
   private enum CodingKeys: String, CodingKey {
     case message
     case parentToolUseId = "parent_tool_use_id"
     case toolUseResult = "tool_use_result"
-    /// The spelling in the CLI's transcript files.
+    case toolResultMeta = "tool_result_meta"
+    /// The spellings in the CLI's transcript files. `toolDenialKind` names the line's one tool result.
     case savedToolUseResult = "toolUseResult"
+    case toolDenialKind
+    case mcpMeta
   }
 
   private enum BodyKeys: String, CodingKey {
@@ -169,14 +176,26 @@ public struct UserMessage: Sendable, Decodable {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     let body = try container.nestedContainer(keyedBy: BodyKeys.self, forKey: .message)
     parentToolUseId = try container.decodeIfPresent(String.self, forKey: .parentToolUseId)
-    toolUseResult = try container.decodeIfPresent(JSONValue.self, forKey: .toolUseResult) ?? container.decodeIfPresent(JSONValue.self, forKey: .savedToolUseResult)
+    let liveResult = try container.decodeIfPresent(JSONValue.self, forKey: .toolUseResult)
+    toolUseResult = try liveResult ?? container.decodeIfPresent(JSONValue.self, forKey: .savedToolUseResult)
+    toolMeta = try liveResult?["_meta"] ?? container.decodeIfPresent(JSONValue.self, forKey: .mcpMeta)?["_meta"]
 
     if let text = try? body.decode(String.self, forKey: .content) {
       content = [.text(text)]
-      return
+    } else {
+      content = try body.decode([ContentBlock].self, forKey: .content)
     }
 
-    content = try body.decode([ContentBlock].self, forKey: .content)
+    let meta = try container.decodeIfPresent([JSONValue].self, forKey: .toolResultMeta) ?? []
+    var kinds = Dictionary(meta.compactMap { entry in entry["id"]?.string.flatMap { id in entry["non_execution_kind"]?.string.map { (id, $0) } } }) { first, _ in first }
+    let resultIds = content.compactMap { block -> String? in
+      guard case .toolResult(let id, _, _) = block else { return nil }
+      return id
+    }
+
+    if let kind = try container.decodeIfPresent(String.self, forKey: .toolDenialKind), resultIds.count == 1 { kinds[resultIds[0]] = kind }
+
+    nonExecution = kinds
   }
 }
 
