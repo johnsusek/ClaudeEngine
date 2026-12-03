@@ -146,7 +146,8 @@ public struct TurnItem: Sendable, Hashable, Identifiable {
 /// A turn opens on the first init, assistant or user frame after the previous result.
 public struct Turn: Sendable, Identifiable {
   public enum Status: String, Sendable {
-    /// `ended` is a turn closed without a result frame, as every turn loaded from history is.
+    /// `ended` is a turn closed without a result frame, as every turn loaded from history is, or one the host interrupted, whose
+    /// error result reports the stop rather than a failure.
     case running, completed, failed, ended
   }
 
@@ -169,8 +170,13 @@ public struct Turn: Sendable, Identifiable {
   public internal(set) var startedAt: Date?
   var lastFrameAt: Date?
   var isEnded = false
+  var isInterrupted = false
 
-  public var status: Status { result.map { $0.isError ? .failed : .completed } ?? (isEnded ? .ended : .running) }
+  public var status: Status {
+    if isInterrupted, result?.isError != false { return .ended }
+
+    return result.map { $0.isError ? .failed : .completed } ?? (isEnded ? .ended : .running)
+  }
 
   /// How long the turn took: the result frame's `durationMs`, or the span of its dated frames
   /// for a turn that ended without a result. Nil while the turn runs.
@@ -243,6 +249,11 @@ public struct Transcript: Sendable {
   /// Closes the open turn without a result, as a process that exits mid-turn leaves it. Its status becomes `ended`.
   public mutating func endTurn() {
     if turnIsOpen { turns[turns.count - 1].isEnded = true }
+  }
+
+  /// Marks the open turn as stopped by the host, so the error result the CLI sends for an interrupt does not fail it.
+  public mutating func interruptTurn() {
+    if turnIsOpen { turns[turns.count - 1].isInterrupted = true }
   }
 
   /// Marks every task still active as stopped. Nothing runs once the process has exited, and no frame will say so.

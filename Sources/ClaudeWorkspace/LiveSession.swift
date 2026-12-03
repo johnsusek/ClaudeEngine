@@ -171,6 +171,7 @@ public final class LiveSession {
   }
 
   public func interrupt() async throws {
+    session?.transcript.interruptTurn()
     try await engine.interrupt()
   }
 

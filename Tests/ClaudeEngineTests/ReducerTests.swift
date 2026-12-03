@@ -282,6 +282,18 @@ struct TurnTests {
     #expect(call.status == .failed)
     #expect(call.output?["stderr"]?.string == "exit 1")
   }
+
+  @Test func anInterruptedTurnEndsRatherThanFails() throws {
+    var transcript = Transcript()
+    let prompt: JSONValue = ["type": "user", "isReplay": true, "message": ["role": "user", "content": "Run it"], "parent_tool_use_id": nil]
+    let result: JSONValue = ["type": "result", "subtype": "error_during_execution", "is_error": true, "num_turns": 1, "duration_ms": 5, "duration_api_ms": 4]
+
+    transcript.apply(try Message.decode(prompt, from: try prompt.encoded()))
+    transcript.interruptTurn()
+    transcript.apply(try Message.decode(result, from: try result.encoded()))
+
+    #expect(transcript.turns.map(\.status) == [.ended])
+  }
 }
 
 struct ExportTests {
