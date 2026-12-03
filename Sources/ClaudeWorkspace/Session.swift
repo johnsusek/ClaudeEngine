@@ -45,7 +45,10 @@ public final class Session: Identifiable {
   /// `<id>.jsonl`, once the CLI has written it.
   public internal(set) var transcriptFile: URL?
   /// History from `Workspace.loadHistory`, then whatever the live process adds.
-  public internal(set) var transcript = Transcript()
+  public internal(set) var transcript = Transcript() {
+    didSet { transcriptRevision &+= 1 }
+  }
+  @ObservationIgnored public private(set) var transcriptRevision = 0
   /// The directory the CLI ran in: the project, or one of its worktrees.
   public internal(set) var workingDirectory: URL
   /// The worktree name when the session ran in `<project>/.claude/worktrees/<name>`.
@@ -81,9 +84,16 @@ public final class Session: Identifiable {
   /// The read of the transcript from disk, in flight or done. A session started here has nothing to read.
   @ObservationIgnored var historyLoad: Task<Void, any Error>?
   @ObservationIgnored var opening: Task<LiveSession, any Error>?
-  @ObservationIgnored var historyStamp: HistoryStamp?
+  @ObservationIgnored var historyReader: TranscriptHistoryReader?
+  @ObservationIgnored var historyGeneration = 0
+  @ObservationIgnored var releasesHistory = false
   /// The transcript as it was when its summary was last read, for a session another process has open whose history is not read here.
   @ObservationIgnored var summaryStamp: HistoryStamp?
+  var unloadedHistory: (firstPrompt: String?, lastStatus: Turn.Status?, lastStartedAt: Date?)?
+
+  public var firstPrompt: String? { unloadedHistory?.firstPrompt ?? transcript.turns.lazy.compactMap { $0.prompt?.text }.first }
+  public var lastTurnStatus: Turn.Status? { transcript.turns.last?.status ?? unloadedHistory?.lastStatus }
+  public var lastTurnStartedAt: Date? { transcript.turns.last?.startedAt ?? unloadedHistory?.lastStartedAt }
 
   public var title: String? { appTitle ?? customTitle ?? lastPrompt }
 

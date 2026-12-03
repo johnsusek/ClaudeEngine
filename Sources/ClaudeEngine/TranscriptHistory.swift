@@ -1,73 +1,13 @@
 import Foundation
 
 extension Transcript {
-  private struct SubagentMeta: Decodable {
-    let toolUseId: String?
-    let spawnDepth: Int?
-    let finished: Bool?
-  }
-
-  /// Rebuilds a session's transcript from the CLI's `<session id>.jsonl` and the subagent
-  /// transcripts in its `<session id>/subagents/` folder.
-  ///
-  /// The files hold no result frames, so every turn ends as `.ended`, and no `system/task_*`
-  /// frames, so only agents appear in `tasks`. An agent the files do not mark finished reads as stopped. Lines from rewound branches stay in, in file order,
-  /// because the `parentUuid` chain also branches at parallel tool calls.
-  /// `leavesLastTurnOpen` is for a file another process is still writing mid-turn: its last turn stays running and its agents active.
-  /// `keepsAgentsActive` is for a file a live process holds between turns, whose background agents can outlast the turn that started them.
+  /// Reads the CLI transcript and its subagent files as a standalone snapshot.
   public init(contentsOf sessionFile: URL, leavesLastTurnOpen: Bool = false, keepsAgentsActive: Bool = false) throws {
-    self.init()
-    // Otherwise whatever the files leave active was cut off; no process is running it now.
-    defer { if !leavesLastTurnOpen, !keepsAgentsActive { stopActiveTasks() } }
-
-    var stopped = false
-    // Agents whose latest notice says they stopped while background work of their own still runs. Their files call them finished,
-    // but they report again when that work ends.
-    var waiting: Set<String> = []
-
-    for entry in try Self.historyMessages(sessionFile, parentToolUseId: nil) {
-      if entry.opensTurn { endTurn() }
-
-      if let message = entry.message {
-        apply(message)
-
-        // The agent's hand-back of its report ends the wait too; the notice that follows it is often never delivered.
-        if let handback = Handback(origin: message.raw["origin"]) {
-          waiting.remove(handback.agentId)
-        } else if case .user(let user) = message.kind, let notice = user.content.text.firstMatch(of: /<task-id>([^<]+)<\/task-id>[\s\S]*?<summary>([^<]*)<\/summary>/) {
-          if EnglishMarkers.isWaitingOnBackgroundWork(String(notice.2)) { waiting.insert(String(notice.1)) } else { waiting.remove(String(notice.1)) }
-        }
-      }
-
-      stopped = entry.endsTurn
-    }
-
-    // A turn that reached its stop hooks is over, also while its process stays busy with background agents.
-    if !leavesLastTurnOpen || stopped { endTurn() }
-
-    let folder = sessionFile.deletingPathExtension().appending(path: "subagents")
-    guard FileManager.default.fileExists(atPath: folder.path) else { return }
-
-    let agents = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).filter { $0.pathExtension == "jsonl" }.map { file in
-      let meta = file.deletingPathExtension().appendingPathExtension("meta.json")
-      return (file, try? JSONDecoder().decode(SubagentMeta.self, from: Data(contentsOf: meta)))
-    }
-
-    // A nested agent's messages need its parent agent's Agent call applied first.
-    for (file, meta) in agents.sorted(by: { ($0.1?.spawnDepth ?? 0) < ($1.1?.spawnDepth ?? 0) }) {
-      guard let toolUseId = meta?.toolUseId else { continue }
-
-      for entry in try Self.historyMessages(file, parentToolUseId: toolUseId) { entry.message.map { apply($0) } }
-
-      if meta?.finished == true, let index = tasks.firstIndex(where: { $0.id == toolUseId }), tasks[index].status.isActive, !waiting.contains(tasks[index].taskId ?? "") {
-        tasks[index].status = .completed
-        // A background agent's lines are the only dated record of when it finished.
-        tasks[index].settleEnd(at: tasks[index].messages.last?.timestamp)
-      }
-    }
+    var reader = TranscriptHistoryReader()
+    self = try reader.read(sessionFile, leavesLastTurnOpen: leavesLastTurnOpen, keepsAgentsActive: keepsAgentsActive) ?? Transcript()
   }
 
-  private struct HistoryEntry {
+  struct HistoryEntry: Sendable {
     /// Nil for a line that only marks where a turn ended.
     var message: Message?
     var opensTurn = false
@@ -75,11 +15,9 @@ extension Transcript {
   }
 
   /// Parses and decodes a transcript's lines in parallel, which is pure per line, and returns the messages in file order.
-  private static func historyMessages(_ file: URL, parentToolUseId: String?) throws -> [HistoryEntry] {
-    let data = try Data(contentsOf: file)
+  static func historyMessages(_ data: Data, file: URL, firstLine: Int, parentToolUseId: String?, marksTurns: Bool) throws -> [HistoryEntry] {
+    let data = Data(data)
     let lines = lineRanges(data)
-    // CLIs before 2.1.247 wrote no `turnPosition`; their prompts carry `origin` instead.
-    let marksTurns = data.range(of: Data(#""turnPosition":"#.utf8)) != nil
     var results = [Result<HistoryEntry?, any Error>](repeating: .success(nil), count: lines.count)
 
     results.withUnsafeMutableBufferPointer { buffer in
@@ -93,7 +31,7 @@ extension Transcript {
       do {
         return try result.get()
       } catch {
-        throw EngineError.historyLine(file: file.path, line: line.number, reason: String(describing: error))
+        throw EngineError.historyLine(file: file.path, line: firstLine + line.number - 1, reason: String(describing: error))
       }
     }
   }

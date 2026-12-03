@@ -12,6 +12,58 @@ struct HistoryTests {
     ["type": "assistant", "uuid": .string(id), "message": ["id": .string(id), "model": "claude-test", "role": "assistant", "content": [block]]]
   }
 
+  @Test func followsAppendsPartialLinesOwnershipAndReplacement() throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: "claude-history-\(UUID().uuidString)")
+    let file = directory.appending(path: "session.jsonl")
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    let prompt: JSONValue = ["type": "user", "uuid": "first", "turnPosition": ["turnIndex": 1], "message": ["role": "user", "content": "First"]]
+    try write([prompt], to: file)
+    var reader = TranscriptHistoryReader()
+    #expect(try reader.read(file, leavesLastTurnOpen: true, keepsAgentsActive: true)?.turns.map(\.status) == [.running])
+    #expect(try reader.read(file, leavesLastTurnOpen: true, keepsAgentsActive: true) == nil)
+
+    let reply = try assistant("reply", ["type": "text", "text": "Finished"]).encoded()
+    let handle = try FileHandle(forWritingTo: file)
+    _ = try handle.seekToEnd()
+    try handle.write(contentsOf: Data([10]) + reply.prefix(12))
+    #expect(try reader.read(file, leavesLastTurnOpen: true, keepsAgentsActive: true)?.messages.compactMap(\.uuid) == ["first"])
+    try handle.write(contentsOf: reply.dropFirst(12))
+    #expect(try reader.read(file, leavesLastTurnOpen: true, keepsAgentsActive: true)?.messages.compactMap(\.uuid) == ["first", "reply"])
+    try handle.write(contentsOf: Data([10]))
+    try handle.close()
+    #expect(try reader.read(file, leavesLastTurnOpen: false, keepsAgentsActive: false)?.turns.map(\.status) == [.ended])
+
+    let replacement: JSONValue = ["type": "user", "uuid": "new", "turnPosition": ["turnIndex": 1], "message": ["role": "user", "content": "Replacement"]]
+    try write([replacement], to: file)
+    #expect(try reader.read(file, leavesLastTurnOpen: false, keepsAgentsActive: false)?.messages.compactMap(\.uuid) == ["new"])
+  }
+
+  @Test func followsSubagentAppendsWithoutAMainThreadWrite() throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: "claude-history-\(UUID().uuidString)")
+    let file = directory.appending(path: "session.jsonl")
+    let folder = directory.appending(path: "session/subagents")
+    let agent = folder.appending(path: "agent.jsonl")
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    try write([assistant("call", ["type": "tool_use", "id": "worker", "name": "Agent", "input": ["description": "Read files"]])], to: file)
+    try write([assistant("first", ["type": "text", "text": "Reading"])], to: agent)
+    try Data(#"{"toolUseId":"worker","spawnDepth":1,"finished":false}"#.utf8).write(to: folder.appending(path: "agent.meta.json"))
+
+    var reader = TranscriptHistoryReader()
+    let initial = try reader.read(file, leavesLastTurnOpen: true, keepsAgentsActive: true)
+    #expect(initial?.task("worker")?.messages.compactMap(\.uuid) == ["first"])
+
+    let handle = try FileHandle(forWritingTo: agent)
+    _ = try handle.seekToEnd()
+    let reply = try assistant("second", ["type": "text", "text": "Read"]).encoded()
+    try handle.write(contentsOf: Data([10]) + reply + Data([10]))
+    try handle.close()
+
+    let updated = try reader.read(file, leavesLastTurnOpen: true, keepsAgentsActive: true)
+    #expect(updated?.task("worker")?.messages.compactMap(\.uuid) == ["first", "second"])
+  }
+
   @Test func rebuildsTurnsToolCallsAndSubagents() throws {
     let root = FileManager.default.temporaryDirectory.appending(path: "claude-history-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: root) }

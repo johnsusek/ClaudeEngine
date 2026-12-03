@@ -104,6 +104,27 @@ struct WorkspaceTests {
     #expect(session.transcript.turns.count == 1)
   }
 
+  @Test func releasesHiddenHistoryAndReloadsItOnReturn() async throws {
+    defer { try? FileManager.default.removeItem(at: root) }
+    let prompt: JSONValue = ["type": "user", "uuid": "prompt", "cwd": "/tmp/repo", "turnPosition": ["turnIndex": 1], "message": ["role": "user", "content": "Remember this"]]
+    try writeTranscript("session", folder: "-tmp-repo", lines: [prompt], age: 0)
+
+    let workspace = try makeWorkspace()
+    try await workspace.reload()
+    let session = try #require(workspace.session("session"))
+    try await workspace.loadHistory(session)
+    await workspace.releaseHistory(session)
+
+    #expect(session.transcript.messages.isEmpty)
+    #expect(session.firstPrompt == "Remember this")
+    #expect(session.lastTurnStatus == .ended)
+
+    workspace.retainHistory(session)
+    try await workspace.loadHistory(session)
+
+    #expect(session.transcript.messages.compactMap(\.uuid) == ["prompt"])
+  }
+
   @Test func concurrentOpensShareOneInitializedProcess() async throws {
     defer { try? FileManager.default.removeItem(at: root) }
     try writeTranscript("resume", folder: "-tmp-repo", lines: [message(cwd: root.path)], age: 0)
@@ -492,9 +513,11 @@ struct WorkspaceTests {
 
     try await live.send("stream")
     try await until { live.streaming.blocks == [.text("par")] }
+    let partialRevision = session.transcriptRevision
     #expect(session.transcript.messages.allSatisfy { if case .assistant = $0.kind { false } else { true } })
 
     try await until { session.transcript.turns.first?.status == .completed }
+    #expect(session.transcriptRevision > partialRevision)
     #expect(live.streaming.blocks.isEmpty)
     #expect(session.transcript.markdown().contains("partial"))
 

@@ -30,6 +30,7 @@ public final class Workspace {
   @ObservationIgnored private var sessionsById: [String: Session] = [:]
   @ObservationIgnored private var records: [String: Record] = [:]
   @ObservationIgnored private var desktopSessions = DesktopSessions()
+  @ObservationIgnored private var desktopMarks: [String: DesktopMarks] = [:]
 
   private struct Record: Codable {
     var parentId: String?
@@ -94,6 +95,7 @@ public final class Workspace {
     session.customTitle = summary.customTitle
     session.lastPrompt = summary.lastPrompt
     session.closing = summary.closing
+    session.desktop = desktopMarks[summary.id]
     sessionsById[summary.id] = session
   }
 
@@ -193,6 +195,7 @@ public final class Workspace {
 
       do {
         try await live.start()
+        session.historyReader = nil
         return live
       } catch {
         await live.close()
@@ -213,13 +216,42 @@ public final class Workspace {
 
     guard let file = session.transcriptFile else { return }
 
-    do {
-      try await read(session, from: file).value
-    } catch {
-      // A failed read can be tried again.
-      session.historyLoad = nil
-      throw error
+    try await read(session, from: file).value
+  }
+
+  /// Drops the decoded history of a conversation that is off screen and can be loaded from disk again.
+  public func releaseHistory(_ session: Session) async {
+    guard !Task.isCancelled else { return }
+
+    session.releasesHistory = true
+    await releaseHiddenHistory(session)
+  }
+
+  public func retainHistory(_ session: Session) {
+    session.releasesHistory = false
+  }
+
+  private func releaseHiddenHistory(_ session: Session) async {
+    guard session.releasesHistory, session.live?.isRunning != true, session.opening == nil else { return }
+
+    if session.transcriptFile == nil, !session.transcript.turns.isEmpty,
+       let summary = await Self.summaries(of: [session.id], in: projectsDirectory).first,
+       !Task.isCancelled, session.releasesHistory, session.live?.isRunning != true, session.opening == nil {
+      apply(summary)
     }
+
+    guard !Task.isCancelled, session.releasesHistory, session.transcriptFile != nil, session.live?.isRunning != true, session.opening == nil else { return }
+
+    session.historyLoad?.cancel()
+    session.historyLoad = nil
+    session.historyReader = nil
+    session.historyGeneration += 1
+
+    if !session.transcript.turns.isEmpty {
+      session.unloadedHistory = (session.firstPrompt, session.lastTurnStatus, session.lastTurnStartedAt)
+    }
+
+    session.transcript = Transcript()
   }
 
   /// Adds the sessions other processes started since the last scan, marks the sessions another process has open,
@@ -254,7 +286,7 @@ public final class Workspace {
       guard let load = session.historyLoad else {
         let stamp = Self.stamp(file, of: session)
 
-        if stamp != session.summaryStamp, let summary = try? TranscriptSummary.read(file) {
+        if stamp != session.summaryStamp, let summary = await Self.summary(of: file) {
           session.summaryStamp = stamp
           apply(summary)
         }
@@ -263,22 +295,28 @@ public final class Workspace {
       }
 
       // A read still in flight finishes first, so two reads never race.
+      let generation = session.historyGeneration
       _ = try? await load.value
 
-      guard session.live?.isRunning != true, Self.stamp(file, of: session) != session.historyStamp else { continue }
+      guard session.historyGeneration == generation, session.live?.isRunning != true else { continue }
 
-      // A line caught half written fails to parse; the last good read stays for `open`, and the next call tries again.
-      if (try? await read(session, from: file).value) == nil { session.historyLoad = load }
+      _ = try? await read(session, from: file).value
 
       // The other process can rename the session while it runs.
-      if let summary = try? TranscriptSummary.read(file) { apply(summary) }
+      let stamp = Self.stamp(file, of: session)
+
+      if stamp != session.summaryStamp, let summary = await Self.summary(of: file) {
+        session.summaryStamp = stamp
+        apply(summary)
+      }
     }
   }
 
-  /// Reads when each session's last turn ended in the desktop app and whether it was on screen since. Call it every second or so.
+  /// Reads when each session's last turn ended in the desktop app and whether it was on screen since.
   public func readDesktop() async {
     let (marks, reader) = await Self.readDesktop(desktopSessions, desktopSessionsDirectory)
     desktopSessions = reader
+    desktopMarks = marks
 
     var parentsChanged = false
 
@@ -309,10 +347,25 @@ public final class Workspace {
   /// Reads the transcript into the session, leaving its last turn open while another process is busy with it.
   private func read(_ session: Session, from file: URL) -> Task<Void, any Error> {
     let isOpen = session.owner?.isBusy == true
-    let stamp = Self.stamp(file, of: session)
+    let isOwned = session.owner != nil
+    let generation = session.historyGeneration
+    let reader = session.historyReader ?? TranscriptHistoryReader()
+    let previous = session.historyLoad
     let load = Task {
-      session.transcript = try await Self.readHistory(file, leavesLastTurnOpen: isOpen, keepsAgentsActive: session.owner != nil)
-      session.historyStamp = stamp
+      do {
+        let (transcript, reader) = try await Self.readHistory(reader, file, leavesLastTurnOpen: isOpen, keepsAgentsActive: isOwned)
+        guard !Task.isCancelled, session.historyGeneration == generation else { return }
+
+        session.historyReader = reader
+
+        if let transcript {
+          session.unloadedHistory = nil
+          session.transcript = transcript
+        }
+      } catch {
+        if session.historyGeneration == generation { session.historyLoad = previous }
+        throw error
+      }
     }
 
     session.historyLoad = load
@@ -367,7 +420,7 @@ public final class Workspace {
   }
 
   private func makeLive(_ options: SessionOptions, _ session: Session) -> LiveSession {
-    LiveSession(options: options, session: session, hostServers: hostServers(session), onPlanUsage: { [weak self] in self?.planUsage = $0 }) { [weak self] session in
+    let live = LiveSession(options: options, session: session, hostServers: hostServers(session), onPlanUsage: { [weak self] in self?.planUsage = $0 }) { [weak self] session in
       // A pick still in flight when `close` forgot a blank session must not bring its record back.
       guard let self, sessionsById[session.id] != nil else { return }
 
@@ -375,6 +428,11 @@ public final class Workspace {
       records[session.id, default: Record()].turnEndedAt = session.turnEndedAt
       try save()
     }
+
+    live.onExit = { [weak self] session in
+      Task { await self?.releaseHiddenHistory(session) }
+    }
+    return live
   }
 
   private func forget(_ session: Session) throws {
@@ -449,7 +507,14 @@ public final class Workspace {
   }
 
   @concurrent
-  private static func readHistory(_ file: URL, leavesLastTurnOpen: Bool, keepsAgentsActive: Bool) async throws -> Transcript { try Transcript(contentsOf: file, leavesLastTurnOpen: leavesLastTurnOpen, keepsAgentsActive: keepsAgentsActive) }
+  private static func readHistory(_ reader: TranscriptHistoryReader, _ file: URL, leavesLastTurnOpen: Bool, keepsAgentsActive: Bool) async throws -> (Transcript?, TranscriptHistoryReader) {
+    var reader = reader
+    let transcript = try reader.read(file, leavesLastTurnOpen: leavesLastTurnOpen, keepsAgentsActive: keepsAgentsActive)
+    return (transcript, reader)
+  }
+
+  @concurrent
+  private static func summary(of file: URL) async -> TranscriptSummary? { try? TranscriptSummary.read(file) }
 
   /// The sessions running CLIs have registered, by session id. A process that crashed leaves its file behind, so only live pids count.
   @concurrent

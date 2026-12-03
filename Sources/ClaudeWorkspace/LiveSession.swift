@@ -9,7 +9,13 @@ public final class LiveSession {
   public private(set) var state = SessionState.idle
   public private(set) var taskList = TaskList()
   /// The reply being written. Its blocks follow the session's `transcript` with no overlap.
-  public private(set) var streaming = StreamingMessage()
+  private var streamingRevision = 0
+  /// The current stream without observing deltas, for callers with a separate stream display.
+  @ObservationIgnored public private(set) var streamingSnapshot = StreamingMessage()
+  public var streaming: StreamingMessage {
+    _ = streamingRevision
+    return streamingSnapshot
+  }
   public private(set) var initializeInfo: InitializeInfo?
   /// The CLI's own line on what it is doing now, from `system/task_summary`. Nil between turns, and for a host the CLI sends no summaries.
   public private(set) var activity: String?
@@ -41,6 +47,7 @@ public final class LiveSession {
   @ObservationIgnored private var eventLoop: Task<Void, Never>?
   /// Writes the session's settings and turn end to the workspace's records.
   @ObservationIgnored private let saveRecord: @MainActor (Session) throws -> Void
+  @ObservationIgnored var onExit: @MainActor (Session) -> Void = { _ in }
   /// Takes the account's plan usage, which every session shares.
   @ObservationIgnored private let onPlanUsage: @MainActor (PlanUsage) -> Void
   /// Counts `get_settings` reads, so a reply that a newer read has overtaken is dropped.
@@ -246,13 +253,13 @@ public final class LiveSession {
     case .message(let message):
       // Both reducers change in one main-actor step, so an observer never sees a block in both or in neither.
       if case .streamEvent = message.kind {
-        streaming.apply(message)
+        applyStreaming(message)
         return
       }
 
       session?.transcript.apply(message)
       taskList.apply(message)
-      streaming.apply(message)
+      applyStreaming(message)
 
       switch message.kind {
       case .taskSummary(let detail):
@@ -313,7 +320,15 @@ public final class LiveSession {
       session?.transcript.endTurn()
       session?.transcript.stopActiveTasks()
       for requestId in Array(answers.keys) { withdraw(requestId) }
+      if let session { onExit(session) }
     }
+  }
+
+  private func applyStreaming(_ message: Message) {
+    let previousId = streamingSnapshot.messageId
+    let changed = streamingSnapshot.apply(message)
+
+    if changed || previousId != streamingSnapshot.messageId { streamingRevision &+= 1 }
   }
 }
 
