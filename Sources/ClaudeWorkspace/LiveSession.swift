@@ -265,6 +265,10 @@ public final class LiveSession {
       taskList.apply(message)
       applyStreaming(message)
 
+      // The transcript file changes with every frame, but only a rescan reads its date, so a long turn would keep its start date.
+      // Moving it twice a minute keeps lists sorted by activity without re-sorting them on every frame.
+      if let session, Date.now.timeIntervalSince(session.updatedAt) > 30 { session.updatedAt = .now }
+
       switch message.kind {
       case .taskSummary(let detail):
         activity = detail
