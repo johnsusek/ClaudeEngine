@@ -424,6 +424,8 @@ public actor ClaudeSession {
 
   private func resolve(_ response: JSONValue, frame: Data) {
     guard let requestId = response["request_id"]?.string, let entry = pending.removeValue(forKey: requestId) else {
+      guard abandoned.remove(response["request_id"]?.string ?? "") == nil else { return }
+
       eventSink.yield(.protocolError("control_response for an unknown request", frame: String(decoding: frame, as: UTF8.self)))
       return
     }
