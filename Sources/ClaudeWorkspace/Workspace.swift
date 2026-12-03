@@ -150,19 +150,32 @@ public final class Workspace {
       $0.resumeSessionAt = messageId
     }
 
-    for _ in 0..<50 {
-      if let summary = await Self.summaries(of: [session.id], in: projectsDirectory).first {
+    do {
+      var size: Int?
+
+      for _ in 0..<50 {
+        try await Task.sleep(for: .milliseconds(100))
+
+        // The copy is complete once its file stops growing between two polls.
+        guard let summary = await Self.summaries(of: [session.id], in: projectsDirectory).first else { continue }
+
+        let current = (try? FileManager.default.attributesOfItem(atPath: summary.file.path)[.size] as? NSNumber)?.intValue
+        guard current == size else {
+          size = current
+          continue
+        }
+
         apply(summary)
         session.historyLoad = nil
         try await loadHistory(session)
         return session
       }
 
-      try await Task.sleep(for: .milliseconds(100))
+      throw EngineError.forkNotWritten(sessionId: source.id)
+    } catch {
+      try? await close(session)
+      throw error
     }
-
-    try? await close(session)
-    throw EngineError.forkNotWritten(sessionId: source.id)
   }
 
   /// Closes the session's process. A session that never ran a turn has nothing on disk,
