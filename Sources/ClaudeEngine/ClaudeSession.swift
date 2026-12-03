@@ -406,8 +406,6 @@ public actor ClaudeSession {
       let message = try Message.decode(frame, from: line)
       if case .systemInit(let info) = message.kind { systemInit = info }
 
-      if case .result = message.kind, frame["parent_tool_use_id"]?.string == nil { allowedHostCalls.removeAll() }
-
       if case .system("session_state_changed") = message.kind, let changed = message.raw["state"]?.string.flatMap(SessionState.init) {
         state = changed
         eventSink.yield(.stateChanged(changed))
