@@ -207,7 +207,10 @@ private struct HistoryCursor: Sendable {
     let complete = data[..<lineEnd]
     let entries = try Transcript.historyMessages(complete, file: file, firstLine: firstLine, parentToolUseId: parent, marksTurns: hasMarkers)
     let nextLine = firstLine + complete.count(where: { $0 == UInt8(ascii: "\n") })
-    let tail = try Transcript.historyMessages(data[lineEnd...], file: file, firstLine: nextLine, parentToolUseId: parent, marksTurns: hasMarkers)
+    // The CLI may be partway through writing the last line. One that is not whole JSON yet is read again with the next append.
+    let rest = data[lineEnd...]
+    let isPartial = (try? JSONSerialization.jsonObject(with: rest)) == nil && rest.contains { !Character(UnicodeScalar($0)).isWhitespace }
+    let tail = isPartial ? [] : try Transcript.historyMessages(rest, file: file, firstLine: nextLine, parentToolUseId: parent, marksTurns: hasMarkers)
 
     offset += UInt64(complete.count)
     firstLine = nextLine

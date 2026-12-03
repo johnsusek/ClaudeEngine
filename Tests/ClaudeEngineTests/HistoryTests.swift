@@ -281,4 +281,12 @@ struct HistoryTests {
     #expect(throws: EngineError.self) { try Transcript(contentsOf: file) }
     do { _ = try Transcript(contentsOf: file) } catch let EngineError.historyLine(_, line, _) { #expect(line == 2) }
   }
+
+  @Test func halfWrittenLastLineWaitsForTheRest() throws {
+    let file = FileManager.default.temporaryDirectory.appending(path: "claude-history-\(UUID().uuidString).jsonl")
+    defer { try? FileManager.default.removeItem(at: file) }
+    try Data(#"{"type":"user","message":{"role":"user","content":"hi"}}\#n{"type":"assistant","mess"#.utf8).write(to: file)
+
+    #expect(try Transcript(contentsOf: file).messages.count == 1)
+  }
 }
