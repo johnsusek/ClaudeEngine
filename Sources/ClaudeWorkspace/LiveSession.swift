@@ -202,24 +202,8 @@ public final class LiveSession {
 
       model = applied.model
       effort = applied.effort
-      saveInForce()
     } catch {
       if isRunning { issues.append("Could not read the session's model and effort: \(error.localizedDescription)") }
-    }
-  }
-
-  /// Saves the model, effort and mode in force, so the next launch passes them even when this one started with none.
-  private func saveInForce() {
-    guard let saved = session?.settings else { return }
-
-    let model = modelInfo?.value ?? saved.model
-    let mode = permissionMode ?? saved.permissionMode
-    guard model != saved.model || effort != saved.effort || mode != saved.permissionMode else { return }
-
-    do {
-      try record { $0.model = model; $0.effort = effort; $0.permissionMode = mode }
-    } catch {
-      issues.append("Could not save the session's settings: \(error.localizedDescription)")
     }
   }
 
