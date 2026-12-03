@@ -20,12 +20,12 @@ Anthropic's Agent SDK exists for TypeScript and Python only. ClaudeEngine speaks
 - macOS 14 or later, Swift 6.2
 - Claude Code installed and logged in (`claude` on your login shell's PATH)
 
-Version 0.2.0 was tested with Claude Code 2.1.327. The CLI's control protocol is undocumented and changes between releases, so pin an exact version.
+Version 0.3.0 was tested with Claude Code 2.1.327. The CLI's control protocol is undocumented and changes between releases, so pin an exact version.
 
 ## Install
 
 ```swift
-.package(url: "https://github.com/johnsusek/ClaudeEngine", exact: "0.2.0")
+.package(url: "https://github.com/johnsusek/ClaudeEngine", exact: "0.3.0")
 ```
 
 Then add `"ClaudeEngine"` to your target's dependencies, and `"ClaudeWorkspace"` for the app model below.
