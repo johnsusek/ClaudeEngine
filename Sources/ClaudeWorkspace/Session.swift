@@ -137,9 +137,9 @@ public final class Session: Identifiable {
     return !agent.isFinished && (agentRoot?.live?.isRunning == true || agentRoot?.owner != nil)
   }
 
-  /// A turn ended, here or in the desktop app, after the session was last shown in either.
+  /// A turn ended, here or in the desktop app, after the session was last shown in either. Subagents are never unread.
   public var isUnread: Bool {
-    guard let ended = [turnEndedAt, desktop?.turnEndedAt].compactMap(\.self).max() else { return false }
+    guard agent == nil, let ended = [turnEndedAt, desktop?.turnEndedAt].compactMap(\.self).max() else { return false }
 
     guard let seen = [readAt, desktop?.seenUntil].compactMap(\.self).max() else { return true }
 

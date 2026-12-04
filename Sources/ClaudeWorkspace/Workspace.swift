@@ -337,12 +337,11 @@ public final class Workspace {
       }
     }
 
-    try await readAgents()
+    await readAgents()
   }
 
-  /// Adds the subagents that sessions with a process started since the last read, and re-reads the ones that changed. An agent the CLI
-  /// marks finished meanwhile ended a turn, which makes it unread.
-  private func readAgents() async throws {
+  /// Adds the subagents that sessions with a process started since the last read, and re-reads the ones that changed.
+  private func readAgents() async {
     // A process this app ran counts after it exits, since the CLI marks its last agents finished as it goes.
     let active = sessionsById.values.filter { $0.agent == nil && ($0.live != nil || $0.owner != nil) }.map(\.id)
     guard !active.isEmpty else { return }
@@ -350,20 +349,9 @@ public final class Workspace {
     let found = await Self.agents(of: active, in: projectsDirectory, unchanged: agentStamps)
     guard !found.isEmpty else { return }
 
-    var ended = false
-
-    for agent in found {
-      if agent.agent.isFinished, sessionsById[agent.summary.id]?.agent?.isFinished != true {
-        records[agent.summary.id, default: Record()].turnEndedAt = .now
-        ended = true
-      }
-
-      apply(agent)
-    }
+    for agent in found { apply(agent) }
 
     rebuild()
-
-    if ended { try save() }
   }
 
   /// Reads when each session's last turn ended in the desktop app and whether it was on screen since.

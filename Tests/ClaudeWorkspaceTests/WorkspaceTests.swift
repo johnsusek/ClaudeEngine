@@ -253,7 +253,7 @@ struct WorkspaceTests {
     #expect(session.transcript.turns.isEmpty)
   }
 
-  @Test func subagentOfAnOpenSessionAppearsAndFinishesUnread() async throws {
+  @Test func subagentOfAnOpenSessionAppearsAndFinishesRead() async throws {
     defer { try? FileManager.default.removeItem(at: root) }
     let prompt: JSONValue = ["type": "user", "isSidechain": true, "cwd": "/tmp/repo", "message": ["role": "user", "content": "Scan it"]]
     try writeTranscript("s", folder: "-tmp-repo", lines: [message(cwd: "/tmp/repo")], age: 60)
@@ -273,9 +273,6 @@ struct WorkspaceTests {
     try writeAgent("a1", of: "s", folder: "-tmp-repo", lines: [prompt], meta: #"{"description":"Scan","toolUseId":"call-1","spawnDepth":1,"finished":true}"#, age: 0)
     try await workspace.readOwners()
     #expect(!agent.isAgentRunning)
-    #expect(agent.isUnread)
-
-    try workspace.markRead(agent)
     #expect(!agent.isUnread)
   }
 
