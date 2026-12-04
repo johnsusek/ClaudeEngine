@@ -160,27 +160,27 @@ struct WorkspaceTests {
     let workspace = try makeWorkspace()
     try await workspace.reload()
     let session = try #require(workspace.session("a"))
-    try await workspace.readOwners()
+    await workspace.readOwners()
     #expect(session.owner == nil)
 
     try register("busy")
-    try await workspace.readOwners()
+    await workspace.readOwners()
     try await workspace.loadHistory(session)
     #expect(session.owner == SessionOwner(pid: getpid(), status: "busy", entrypoint: "cli"))
     #expect(session.transcript.turns.map(\.status) == [.running])
     await #expect(throws: EngineError.openElsewhere(pid: getpid())) { try await workspace.open(session) }
 
     try writeTranscript("a", folder: "-tmp-repo", lines: [prompt, reply], age: 0)
-    try await workspace.readOwners()
+    await workspace.readOwners()
     #expect(session.transcript.turns.first?.items.count == 1)
     #expect(session.transcript.turns.map(\.status) == [.running])
 
     try register("idle")
-    try await workspace.readOwners()
+    await workspace.readOwners()
     #expect(session.transcript.turns.map(\.status) == [.ended])
 
     try FileManager.default.removeItem(at: registration)
-    try await workspace.readOwners()
+    await workspace.readOwners()
     #expect(session.owner == nil)
   }
 
@@ -194,11 +194,11 @@ struct WorkspaceTests {
     try #"{"pid":\#(getpid()),"sessionId":"b","status":"idle"}"#.write(to: sessionsDirectory.appending(path: "\(getpid()).json"), atomically: true, encoding: .utf8)
 
     // Registered before its first message, so there is no transcript to show yet.
-    try await workspace.readOwners()
+    await workspace.readOwners()
     #expect(workspace.session("b") == nil)
 
     try writeTranscript("b", folder: "-tmp-repo", lines: [message(cwd: "/tmp/repo")], age: 0)
-    try await workspace.readOwners()
+    await workspace.readOwners()
     let session = try #require(workspace.session("b"))
     #expect(Set(workspace.projects.first?.sessions.map(\.id) ?? []) == ["b", "a"])
     #expect(session.owner?.pid == getpid())
@@ -264,14 +264,14 @@ struct WorkspaceTests {
     try #"{"pid":\#(getpid()),"sessionId":"s","status":"busy"}"#.write(to: sessionsDirectory.appending(path: "\(getpid()).json"), atomically: true, encoding: .utf8)
 
     try writeAgent("a1", of: "s", folder: "-tmp-repo", lines: [prompt], meta: #"{"description":"Scan","toolUseId":"call-1","spawnDepth":1}"#, age: 10)
-    try await workspace.readOwners()
+    await workspace.readOwners()
     let agent = try #require(workspace.session("agent-a1"))
     #expect(agent.parent?.id == "s")
     #expect(agent.isAgentRunning)
     #expect(!agent.isUnread)
 
     try writeAgent("a1", of: "s", folder: "-tmp-repo", lines: [prompt], meta: #"{"description":"Scan","toolUseId":"call-1","spawnDepth":1,"finished":true}"#, age: 0)
-    try await workspace.readOwners()
+    await workspace.readOwners()
     #expect(!agent.isAgentRunning)
     #expect(!agent.isUnread)
   }
@@ -571,7 +571,7 @@ struct WorkspaceTests {
     let owner: JSONValue = ["pid": .number(Double(ProcessInfo.processInfo.processIdentifier)), "sessionId": .string(session.id), "status": "idle"]
     try owner.encoded().write(to: sessionsDirectory.appending(path: "owner.json"))
 
-    try await workspace.readOwners()
+    await workspace.readOwners()
     #expect(session.owner != nil)
     #expect(session.transcriptFile != nil)
     #expect(session.lastPrompt == "external prompt")

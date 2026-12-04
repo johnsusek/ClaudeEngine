@@ -282,8 +282,7 @@ public final class Workspace {
   /// Adds the sessions other processes started since the last scan, marks the sessions another process has open,
   /// and re-reads the history of each one already read here whose transcript changed, or whose process went idle, busy or away.
   /// Call it when a file in `sessionsDirectory` or `projectsDirectory` changes, or a registered process exits.
-  /// Throws when it could not save that a subagent finished, after doing the rest.
-  public func readOwners() async throws {
+  public func readOwners() async {
     let owners = await Self.owners(in: sessionsDirectory)
     let missingFiles = owners.keys.filter { sessionsById[$0]?.transcriptFile == nil && sessionsById[$0]?.live?.isRunning != true }
 
