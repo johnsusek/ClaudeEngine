@@ -44,12 +44,12 @@ struct WorkspaceTests {
 
     let workspace = try makeWorkspace()
     try await workspace.reload()
-    let repo = try #require(workspace.projects.first)
+    let repo = try #require(workspace.projects.first { $0.name == "repo" })
     let a = try #require(workspace.session("a"))
     let b = try #require(workspace.session("b"))
 
-    #expect(workspace.projects.map(\.name) == ["repo", "other"])
-    #expect(repo.sessions.map(\.id) == ["b", "a"])
+    #expect(Set(workspace.projects.map(\.name)) == ["repo", "other"])
+    #expect(Set(repo.sessions.map(\.id)) == ["b", "a"])
     #expect(a.title == "Bug fix")
     #expect(a.gitBranch == "main")
     #expect(abs((a.createdAt?.timeIntervalSince1970 ?? 0) - 1_795_202_916.261) < 0.001)
@@ -200,7 +200,7 @@ struct WorkspaceTests {
     try writeTranscript("b", folder: "-tmp-repo", lines: [message(cwd: "/tmp/repo")], age: 0)
     try await workspace.readOwners()
     let session = try #require(workspace.session("b"))
-    #expect(workspace.projects.first?.sessions.map(\.id) == ["b", "a"])
+    #expect(Set(workspace.projects.first?.sessions.map(\.id) ?? []) == ["b", "a"])
     #expect(session.owner?.pid == getpid())
   }
 
@@ -375,7 +375,7 @@ struct WorkspaceTests {
 
     #expect(scratch.name == "Scratch")
     #expect(scratch.path == workspace.scratchDirectory)
-    #expect(scratch.sessions.map(\.id) == ["b", "a"])
+    #expect(Set(scratch.sessions.map(\.id)) == ["b", "a"])
     #expect(workspace.session("c")?.project?.isScratch == false)
 
     let started = try await workspace.start(in: workspace.scratchDirectory)

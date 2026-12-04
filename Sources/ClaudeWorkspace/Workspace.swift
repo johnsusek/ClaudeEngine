@@ -6,7 +6,7 @@ import Foundation
 /// Subagents are sessions too, filed under the session or agent that started them.
 @MainActor @Observable
 public final class Workspace {
-  /// Most recently active first.
+  /// In no particular order.
   public private(set) var projects: [Project] = []
   /// Transcripts that failed to read on the last `reload`.
   public private(set) var unreadable: [URL] = []
@@ -519,16 +519,15 @@ public final class Workspace {
     }
 
     for session in sessionsById.values {
-      session.children = (children[session.id] ?? []).sorted { $0.updatedAt > $1.updatedAt }
+      session.children = children[session.id] ?? []
     }
 
     projects = grouped.map { path, sessions in
       let project = existing[path] ?? Project(path: path, isScratch: path == scratchDirectory)
-      project.sessions = sessions.sorted { $0.updatedAt > $1.updatedAt }
+      project.sessions = sessions
       for session in sessions { session.project = project }
       return project
     }
-    .sorted { ($0.sessions.first?.updatedAt ?? .distantPast) > ($1.sessions.first?.updatedAt ?? .distantPast) }
   }
 
   private func save() throws {

@@ -86,6 +86,7 @@ public final class Session: Identifiable {
   public internal(set) var settings = SessionSettings()
   /// The session that started this one as a subsession.
   @ObservationIgnored public internal(set) weak var parent: Session?
+  /// In no particular order.
   public internal(set) var children: [Session] = []
   /// Set for a subagent, whose parent is the session or agent that started it.
   public internal(set) var agent: SessionAgent?

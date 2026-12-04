@@ -4,7 +4,7 @@ import Foundation
 @MainActor @Observable
 public final class Project: Identifiable {
   public let path: URL
-  /// Newest first.
+  /// In no particular order.
   public internal(set) var sessions: [Session] = []
 
   /// Collects the sessions run in throwaway `scratch-<date>-<hex>` folders; see `Workspace.scratchDirectory`.
