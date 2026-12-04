@@ -1,7 +1,7 @@
 import ClaudeEngine
 import Foundation
 
-/// What the session list needs from one `<session id>.jsonl`, read from its first message line and its last 64 KB.
+/// What the session list needs from one `<session id>.jsonl`, or a subagent's `agent-<id>.jsonl`, read from its first message line and its last 64 KB.
 struct TranscriptSummary: Sendable {
   let id: String
   let file: URL
@@ -18,6 +18,16 @@ struct TranscriptSummary: Sendable {
     let cwd: String?
     let gitBranch: String?
     let timestamp: String?
+    let message: HeadMessage?
+  }
+
+  /// A prompt's text, nil for content blocks.
+  private struct HeadMessage: Decodable {
+    let content: String?
+
+    private enum CodingKeys: String, CodingKey { case content }
+
+    init(from decoder: any Decoder) throws { content = try? decoder.container(keyedBy: CodingKeys.self).decode(String.self, forKey: .content) }
   }
 
   private struct TailLine: Decodable {
@@ -29,8 +39,9 @@ struct TranscriptSummary: Sendable {
 
   private static let chunkSize = 65_536
 
-  /// Nil for a transcript with no message yet, which has no working directory to file it under.
-  static func read(_ url: URL) throws -> TranscriptSummary? {
+  /// Nil for a transcript with no message yet, which has no working directory to file it under. A subagent's transcript is all
+  /// sidechain lines, and its first line is its prompt.
+  static func read(_ url: URL, isAgent: Bool = false) throws -> TranscriptSummary? {
     let handle = try FileHandle(forReadingFrom: url)
     defer { try? handle.close() }
 
@@ -39,7 +50,7 @@ struct TranscriptSummary: Sendable {
     try handle.seek(toOffset: size > UInt64(chunkSize) ? size - UInt64(chunkSize) : 0)
     let lines = (try handle.readToEnd() ?? Data()).split(separator: UInt8(ascii: "\n")).reversed().compactMap { line in (try? JSONDecoder().decode(TailLine.self, from: Data(line))).map { (data: Data(line), line: $0) } }
     let tail = lines.map(\.line)
-    let replies = lines.lazy.filter { $0.line.type == "assistant" && $0.line.isSidechain != true }.compactMap { try? JSONDecoder().decode(AssistantMessage.self, from: $0.data).message.content }
+    let replies = lines.lazy.filter { $0.line.type == "assistant" && ($0.line.isSidechain ?? false) == isAgent }.compactMap { try? JSONDecoder().decode(AssistantMessage.self, from: $0.data).message.content }
 
     return TranscriptSummary(
       id: url.deletingPathExtension().lastPathComponent,
@@ -50,7 +61,7 @@ struct TranscriptSummary: Sendable {
       updatedAt: try url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate ?? .distantPast,
       // A long transcript can push its title line out of the tail; the CLI also keeps the title beside the transcript.
       customTitle: tail.first { $0.type == "custom-title" }?.customTitle ?? sidecarTitle(of: url),
-      lastPrompt: tail.first { $0.type == "last-prompt" }?.lastPrompt,
+      lastPrompt: isAgent ? head.message?.content : tail.first { $0.type == "last-prompt" }?.lastPrompt,
       closing: closing(of: replies)
     )
   }

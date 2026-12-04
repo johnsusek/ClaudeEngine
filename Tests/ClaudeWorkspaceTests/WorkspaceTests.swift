@@ -160,27 +160,27 @@ struct WorkspaceTests {
     let workspace = try makeWorkspace()
     try await workspace.reload()
     let session = try #require(workspace.session("a"))
-    await workspace.readOwners()
+    try await workspace.readOwners()
     #expect(session.owner == nil)
 
     try register("busy")
-    await workspace.readOwners()
+    try await workspace.readOwners()
     try await workspace.loadHistory(session)
     #expect(session.owner == SessionOwner(pid: getpid(), status: "busy", entrypoint: "cli"))
     #expect(session.transcript.turns.map(\.status) == [.running])
     await #expect(throws: EngineError.openElsewhere(pid: getpid())) { try await workspace.open(session) }
 
     try writeTranscript("a", folder: "-tmp-repo", lines: [prompt, reply], age: 0)
-    await workspace.readOwners()
+    try await workspace.readOwners()
     #expect(session.transcript.turns.first?.items.count == 1)
     #expect(session.transcript.turns.map(\.status) == [.running])
 
     try register("idle")
-    await workspace.readOwners()
+    try await workspace.readOwners()
     #expect(session.transcript.turns.map(\.status) == [.ended])
 
     try FileManager.default.removeItem(at: registration)
-    await workspace.readOwners()
+    try await workspace.readOwners()
     #expect(session.owner == nil)
   }
 
@@ -194,14 +194,89 @@ struct WorkspaceTests {
     try #"{"pid":\#(getpid()),"sessionId":"b","status":"idle"}"#.write(to: sessionsDirectory.appending(path: "\(getpid()).json"), atomically: true, encoding: .utf8)
 
     // Registered before its first message, so there is no transcript to show yet.
-    await workspace.readOwners()
+    try await workspace.readOwners()
     #expect(workspace.session("b") == nil)
 
     try writeTranscript("b", folder: "-tmp-repo", lines: [message(cwd: "/tmp/repo")], age: 0)
-    await workspace.readOwners()
+    try await workspace.readOwners()
     let session = try #require(workspace.session("b"))
     #expect(workspace.projects.first?.sessions.map(\.id) == ["b", "a"])
     #expect(session.owner?.pid == getpid())
+  }
+
+  /// Writes a subagent of the session `sessionId` in `folder`, with its meta, modified `age` seconds ago.
+  func writeAgent(_ id: String, of sessionId: String, folder: String, lines: [JSONValue], meta: String, age: TimeInterval) throws {
+    let directory = projectsDirectory.appending(path: "\(folder)/\(sessionId)/subagents")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let file = directory.appending(path: "agent-\(id).jsonl")
+    try (lines.map { String(decoding: try JSONEncoder().encode($0), as: UTF8.self) }.joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8)
+    try meta.write(to: directory.appending(path: "agent-\(id).meta.json"), atomically: true, encoding: .utf8)
+
+    for path in [file.path, directory.appending(path: "agent-\(id).meta.json").path] {
+      try FileManager.default.setAttributes([.modificationDate: Date.now.addingTimeInterval(-age)], ofItemAtPath: path)
+    }
+  }
+
+  @Test func subagentsNestUnderTheirSessionAndReadFromIt() async throws {
+    defer { try? FileManager.default.removeItem(at: root) }
+    let call: JSONValue = ["type": "assistant", "uuid": "m1", "timestamp": "2026-12-03T10:00:01.000Z", "message": ["id": "m1", "role": "assistant", "model": "claude", "content": [["type": "tool_use", "id": "call-1", "name": "Agent", "input": ["description": "Scan", "prompt": "Scan it", "subagent_type": "Explore"]]]]]
+    let done: JSONValue = ["type": "user", "uuid": "u2", "toolUseResult": ["status": "completed", "agentId": "a1"], "message": ["role": "user", "content": [["type": "tool_result", "tool_use_id": "call-1", "content": "Two files"]]]]
+    let reply: JSONValue = ["type": "assistant", "uuid": "x2", "isSidechain": true, "message": ["id": "x2", "role": "assistant", "model": "claude", "content": [["type": "text", "text": "Two files."]]]]
+    try writeTranscript("s", folder: "-tmp-repo", lines: [message(cwd: "/tmp/repo"), call, done], age: 60)
+    try writeAgent("a1", of: "s", folder: "-tmp-repo", lines: [["type": "user", "uuid": "x1", "isSidechain": true, "cwd": "/tmp/repo", "message": ["role": "user", "content": "Scan it"]], reply], meta: #"{"agentType":"Explore","description":"Scan","toolUseId":"call-1","spawnDepth":1,"finished":true}"#, age: 30)
+    // An agent whose meta names no Agent call has no place in the list.
+    try writeAgent("old", of: "s", folder: "-tmp-repo", lines: [["type": "user", "isSidechain": true, "cwd": "/tmp/repo", "message": ["role": "user", "content": "Old"]]], meta: #"{"agentType":"Explore"}"#, age: 30)
+
+    let workspace = try makeWorkspace()
+    try await workspace.reload()
+    let session = try #require(workspace.session("s"))
+    let agent = try #require(workspace.session("agent-a1"))
+
+    #expect(workspace.session("agent-old") == nil)
+    #expect(session.children.map(\.id) == ["agent-a1"])
+    #expect(agent.parent === session)
+    #expect(agent.agent == SessionAgent(toolUseId: "call-1", type: "Explore", isFinished: true))
+    #expect(agent.title == "Scan")
+    #expect(agent.lastPrompt == "Scan it")
+    #expect(agent.closing == "Two files.")
+    #expect(!agent.isAgentRunning)
+
+    try await workspace.loadHistory(agent)
+    #expect(agent.transcript.turns.map { $0.prompt?.text } == ["Scan it"])
+    #expect(agent.agentTask?.status == .completed)
+
+    // The parent stays read while its agent is on screen.
+    await workspace.releaseHistory(session)
+    #expect(!session.transcript.turns.isEmpty)
+    await workspace.releaseHistory(agent)
+    #expect(agent.transcript.turns.isEmpty)
+    #expect(session.transcript.turns.isEmpty)
+  }
+
+  @Test func subagentOfAnOpenSessionAppearsAndFinishesUnread() async throws {
+    defer { try? FileManager.default.removeItem(at: root) }
+    let prompt: JSONValue = ["type": "user", "isSidechain": true, "cwd": "/tmp/repo", "message": ["role": "user", "content": "Scan it"]]
+    try writeTranscript("s", folder: "-tmp-repo", lines: [message(cwd: "/tmp/repo")], age: 60)
+
+    let workspace = try makeWorkspace()
+    try await workspace.reload()
+    try FileManager.default.createDirectory(at: sessionsDirectory, withIntermediateDirectories: true)
+    try #"{"pid":\#(getpid()),"sessionId":"s","status":"busy"}"#.write(to: sessionsDirectory.appending(path: "\(getpid()).json"), atomically: true, encoding: .utf8)
+
+    try writeAgent("a1", of: "s", folder: "-tmp-repo", lines: [prompt], meta: #"{"description":"Scan","toolUseId":"call-1","spawnDepth":1}"#, age: 10)
+    try await workspace.readOwners()
+    let agent = try #require(workspace.session("agent-a1"))
+    #expect(agent.parent?.id == "s")
+    #expect(agent.isAgentRunning)
+    #expect(!agent.isUnread)
+
+    try writeAgent("a1", of: "s", folder: "-tmp-repo", lines: [prompt], meta: #"{"description":"Scan","toolUseId":"call-1","spawnDepth":1,"finished":true}"#, age: 0)
+    try await workspace.readOwners()
+    #expect(!agent.isAgentRunning)
+    #expect(agent.isUnread)
+
+    try workspace.markRead(agent)
+    #expect(!agent.isUnread)
   }
 
   /// Writes a desktop app session file; times are seconds before now.
@@ -499,7 +574,7 @@ struct WorkspaceTests {
     let owner: JSONValue = ["pid": .number(Double(ProcessInfo.processInfo.processIdentifier)), "sessionId": .string(session.id), "status": "idle"]
     try owner.encoded().write(to: sessionsDirectory.appending(path: "owner.json"))
 
-    await workspace.readOwners()
+    try await workspace.readOwners()
     #expect(session.owner != nil)
     #expect(session.transcriptFile != nil)
     #expect(session.lastPrompt == "external prompt")

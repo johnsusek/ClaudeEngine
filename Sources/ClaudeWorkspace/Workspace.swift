@@ -3,6 +3,7 @@ import Foundation
 
 /// Every project and session the CLI has on disk, plus what only this app knows about them:
 /// subsession links, titles set here, the archived and pinned flags and each session's settings, kept in `records.json`.
+/// Subagents are sessions too, filed under the session or agent that started them.
 @MainActor @Observable
 public final class Workspace {
   /// Most recently active first.
@@ -31,6 +32,10 @@ public final class Workspace {
   @ObservationIgnored private var records: [String: Record] = [:]
   @ObservationIgnored private var desktopSessions = DesktopSessions()
   @ObservationIgnored private var desktopMarks: [String: DesktopMarks] = [:]
+  /// Each subagent's parent: the session, or the agent, whose Agent call started it.
+  @ObservationIgnored private var agentParents: [String: String] = [:]
+  /// When each subagent's transcript or meta last changed, as last read.
+  @ObservationIgnored private var agentStamps: [String: Date] = [:]
 
   private struct Record: Codable {
     var parentId: String?
@@ -59,7 +64,7 @@ public final class Workspace {
   public func reload() async throws {
     records = FileManager.default.fileExists(atPath: recordsURL.path) ? try JSONDecoder().decode([String: Record].self, from: Data(contentsOf: recordsURL)) : [:]
     let known = Set(sessionsById.keys)
-    let (summaries, unreadable, onDisk) = try await Self.scan(projectsDirectory)
+    let (summaries, agents, unreadable, onDisk) = try await Self.scan(projectsDirectory)
     self.unreadable = unreadable
     // `readOwners` can add a session whose transcript appeared after the scan listed the folders; it stays, with its record.
     let added = Set(sessionsById.keys).subtracting(known)
@@ -71,11 +76,16 @@ public final class Workspace {
       apply(summary)
     }
 
+    for found in agents {
+      seen.insert(found.summary.id)
+      apply(found)
+    }
+
     // A session started here has no transcript until its first turn, so live ones stay until `close` drops them.
     sessionsById = sessionsById.filter { seen.contains($0.key) || added.contains($0.key) || $0.value.live != nil }
 
     // A session that was given settings and then never ran, in an app that quit without closing it, left a record and no transcript.
-    let kept = records.filter { onDisk.contains($0.key) || added.contains($0.key) || sessionsById[$0.key]?.live != nil }
+    let kept = records.filter { onDisk.contains($0.key) || seen.contains($0.key) || added.contains($0.key) || sessionsById[$0.key]?.live != nil }
 
     if kept.count < records.count {
       records = kept
@@ -97,6 +107,15 @@ public final class Workspace {
     session.closing = summary.closing
     session.desktop = desktopMarks[summary.id]
     sessionsById[summary.id] = session
+  }
+
+  private func apply(_ found: AgentSummary) {
+    apply(found.summary)
+    let session = sessionsById[found.summary.id]
+    session?.agent = found.agent
+    session?.customTitle = found.description
+    agentParents[found.summary.id] = found.parentId
+    agentStamps[found.summary.id] = found.stamp
   }
 
   /// Starts a new session in `directory`, as a subsession of `parent` when given, with `settings` as its first picks.
@@ -206,6 +225,17 @@ public final class Workspace {
   public func loadHistory(_ session: Session) async throws {
     if let load = session.historyLoad { return try await load.value }
 
+    // A subagent's transcript is its part of its parent's, which keeps it current from then on.
+    if let agent = session.agent, let parent = session.parent {
+      try await loadHistory(parent)
+      guard session.historyLoad == nil else { return }
+
+      session.historyLoad = Task {}
+      session.unloadedHistory = nil
+      session.transcript = parent.transcript.agentTranscript(agent.toolUseId) ?? Transcript()
+      return
+    }
+
     guard let file = session.transcriptFile else { return }
 
     try await read(session, from: file).value
@@ -224,7 +254,8 @@ public final class Workspace {
   }
 
   private func releaseHiddenHistory(_ session: Session) async {
-    guard session.releasesHistory, session.live?.isRunning != true, session.opening == nil else { return }
+    // A subagent on screen reads its parent's transcript.
+    guard session.releasesHistory, session.live?.isRunning != true, session.opening == nil, !session.children.contains(where: { $0.agent != nil && $0.historyLoad != nil }) else { return }
 
     if session.transcriptFile == nil, !session.transcript.turns.isEmpty,
        let summary = await Self.summaries(of: [session.id], in: projectsDirectory).first,
@@ -244,12 +275,15 @@ public final class Workspace {
     }
 
     session.transcript = Transcript()
+
+    if session.agent != nil, let parent = session.parent { await releaseHiddenHistory(parent) }
   }
 
   /// Adds the sessions other processes started since the last scan, marks the sessions another process has open,
   /// and re-reads the history of each one already read here whose transcript changed, or whose process went idle, busy or away.
   /// Call it when a file in `sessionsDirectory` or `projectsDirectory` changes, or a registered process exits.
-  public func readOwners() async {
+  /// Throws when it could not save that a subagent finished, after doing the rest.
+  public func readOwners() async throws {
     let owners = await Self.owners(in: sessionsDirectory)
     let missingFiles = owners.keys.filter { sessionsById[$0]?.transcriptFile == nil && sessionsById[$0]?.live?.isRunning != true }
 
@@ -302,6 +336,34 @@ public final class Workspace {
         apply(summary)
       }
     }
+
+    try await readAgents()
+  }
+
+  /// Adds the subagents that sessions with a process started since the last read, and re-reads the ones that changed. An agent the CLI
+  /// marks finished meanwhile ended a turn, which makes it unread.
+  private func readAgents() async throws {
+    // A process this app ran counts after it exits, since the CLI marks its last agents finished as it goes.
+    let active = sessionsById.values.filter { $0.agent == nil && ($0.live != nil || $0.owner != nil) }.map(\.id)
+    guard !active.isEmpty else { return }
+
+    let found = await Self.agents(of: active, in: projectsDirectory, unchanged: agentStamps)
+    guard !found.isEmpty else { return }
+
+    var ended = false
+
+    for agent in found {
+      if agent.agent.isFinished, sessionsById[agent.summary.id]?.agent?.isFinished != true {
+        records[agent.summary.id, default: Record()].turnEndedAt = .now
+        ended = true
+      }
+
+      apply(agent)
+    }
+
+    rebuild()
+
+    if ended { try save() }
   }
 
   /// Reads when each session's last turn ended in the desktop app and whether it was on screen since.
@@ -436,7 +498,7 @@ public final class Workspace {
   /// Files every session under its project, applies records and links subsessions to their parents.
   private func rebuild() {
     let existing = Dictionary(uniqueKeysWithValues: projects.map { ($0.path, $0) })
-    let parentIds = sessionsById.compactMapValues { records[$0.id]?.parentId ?? $0.desktop?.parentId }
+    let parentIds = sessionsById.compactMapValues { records[$0.id]?.parentId ?? $0.desktop?.parentId ?? agentParents[$0.id] }
     var grouped: [URL: [Session]] = [:]
     var children: [String: [Session]] = [:]
 
@@ -557,29 +619,42 @@ public final class Workspace {
   }
 
   @concurrent
-  /// The readable transcripts, the ones that failed to read, and the id of every transcript file, readable or not.
-  private static func scan(_ directory: URL) async throws -> ([TranscriptSummary], [URL], Set<String>) {
+  /// The subagents of the sessions `ids` whose transcript or meta changed since the dates in `unchanged`.
+  private static func agents(of ids: [String], in directory: URL, unchanged: [String: Date]) async -> [AgentSummary] {
+    let folders = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+    return ids.flatMap { id in folders.flatMap { AgentSummary.read(of: id, in: $0, unchanged: unchanged) } }
+  }
+
+  @concurrent
+  /// The readable transcripts, their subagents, the ones that failed to read, and the id of every transcript file, readable or not.
+  private static func scan(_ directory: URL) async throws -> ([TranscriptSummary], [AgentSummary], [URL], Set<String>) {
     let files = FileManager.default
     let transcripts = try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).flatMap { folder in
       ((try? files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []).filter { $0.pathExtension == "jsonl" }
     }
 
-    return await withTaskGroup(of: (URL, Result<TranscriptSummary?, any Error>).self) { group in
+    return await withTaskGroup(of: (URL, Result<TranscriptSummary?, any Error>, [AgentSummary]).self) { group in
       var summaries: [TranscriptSummary] = []
+      var agents: [AgentSummary] = []
       var unreadable: [URL] = []
 
       for file in transcripts {
-        group.addTask { (file, Result { try TranscriptSummary.read(file) }) }
+        group.addTask {
+          let agents = AgentSummary.read(of: file.deletingPathExtension().lastPathComponent, in: file.deletingLastPathComponent(), unchanged: [:])
+          return (file, Result { try TranscriptSummary.read(file) }, agents)
+        }
       }
 
-      for await (file, result) in group {
+      for await (file, result, found) in group {
+        agents += found
+
         switch result {
         case .success(let summary): if let summary { summaries.append(summary) }
         case .failure: unreadable.append(file)
         }
       }
 
-      return (summaries, unreadable, Set(transcripts.map { $0.deletingPathExtension().lastPathComponent }))
+      return (summaries, agents, unreadable, Set(transcripts.map { $0.deletingPathExtension().lastPathComponent }))
     }
   }
 }

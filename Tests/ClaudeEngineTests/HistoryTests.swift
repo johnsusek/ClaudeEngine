@@ -137,6 +137,35 @@ struct HistoryTests {
     #expect(read.status == .completed)
   }
 
+  @Test func agentReadsAsAConversationOfItsOwn() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: "claude-history-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let session = root.appending(path: "s1.jsonl")
+
+    try write([
+      ["type": "user", "uuid": "u1", "timestamp": "2026-12-03T10:00:00.000Z", "turnPosition": ["turnIndex": 1], "turnOrigin": "human", "message": ["role": "user", "content": "Look around"]],
+      assistant("m1", ["type": "tool_use", "id": "agent-1", "name": "Agent", "input": ["description": "Scan", "prompt": "Scan it", "subagent_type": "Explore"]]),
+      ["type": "user", "uuid": "u2", "toolUseResult": ["status": "completed", "agentId": "a1"], "message": ["role": "user", "content": [["type": "tool_result", "tool_use_id": "agent-1", "content": "Found two files"]]]]
+    ], to: session)
+    try write([
+      ["type": "user", "uuid": "x1", "isSidechain": true, "message": ["role": "user", "content": "Scan it"]],
+      assistant("x2", ["type": "tool_use", "id": "read-1", "name": "Read", "input": ["file_path": "/a"]]),
+      ["type": "user", "uuid": "x3", "isSidechain": true, "message": ["role": "user", "content": [["type": "tool_result", "tool_use_id": "read-1", "content": "a"]]]],
+      assistant("x4", ["type": "text", "text": "Two files."])
+    ], to: root.appending(path: "s1/subagents/agent-a1.jsonl"))
+    try #"{"toolUseId":"agent-1","spawnDepth":1,"finished":true}"#.write(to: root.appending(path: "s1/subagents/agent-a1.meta.json"), atomically: true, encoding: .utf8)
+
+    let agent = try #require(try Transcript(contentsOf: session).agentTranscript("agent-1"))
+
+    #expect(agent.turns.count == 1)
+    #expect(agent.turns[0].prompt?.text == "Scan it")
+    #expect(agent.turns[0].status == .ended)
+    #expect(agent.turns[0].toolCallIds == ["read-1"])
+    #expect(agent.turns[0].items.last?.content == .text("Two files."))
+    #expect(agent.toolCall("read-1")?.status == .completed)
+    #expect(try Transcript(contentsOf: session).agentTranscript("read-1") == nil)
+  }
+
   @Test func messageSentMidTurnIsAPromptItem() throws {
     let file = FileManager.default.temporaryDirectory.appending(path: "claude-history-\(UUID().uuidString).jsonl")
     defer { try? FileManager.default.removeItem(at: file) }

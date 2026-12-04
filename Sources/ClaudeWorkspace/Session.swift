@@ -29,6 +29,15 @@ public struct SessionOwner: Sendable, Equatable {
   public var isBusy: Bool { status != "idle" }
 }
 
+/// The subagent a session is: the Agent call that started it, from the agent's `agent-<id>.meta.json`.
+public struct SessionAgent: Sendable, Equatable {
+  public let toolUseId: String
+  /// The agent's type, such as `Explore`.
+  public let type: String?
+  /// The CLI marks an agent finished once it has reported back, or waits on its own background work.
+  public let isFinished: Bool
+}
+
 /// When a session's history was read: the transcript's date and size, and whether the last turn was left open.
 struct HistoryStamp: Equatable {
   var modified: Date?
@@ -37,7 +46,8 @@ struct HistoryStamp: Equatable {
   var isOwned: Bool
 }
 
-/// One Claude conversation, on disk as `<id>.jsonl`, whether or not a process is attached to it.
+/// One Claude conversation, on disk as `<id>.jsonl`, whether or not a process is attached to it. A subagent is a session too, under
+/// the session that started it, on disk as `<session id>/subagents/agent-<id>.jsonl`; its transcript comes from its parent's.
 @MainActor @Observable
 public final class Session: Identifiable {
   public let id: String
@@ -46,7 +56,13 @@ public final class Session: Identifiable {
   public internal(set) var transcriptFile: URL?
   /// History from `Workspace.loadHistory`, then whatever the live process adds.
   public internal(set) var transcript = Transcript() {
-    didSet { transcriptRevision &+= 1 }
+    didSet {
+      transcriptRevision &+= 1
+
+      for child in children where child.historyLoad != nil {
+        if let agent = child.agent { child.transcript = transcript.agentTranscript(agent.toolUseId) ?? Transcript() }
+      }
+    }
   }
   @ObservationIgnored public private(set) var transcriptRevision = 0
   /// The directory the CLI ran in: the project, or one of its worktrees.
@@ -71,6 +87,8 @@ public final class Session: Identifiable {
   /// The session that started this one as a subsession.
   @ObservationIgnored public internal(set) weak var parent: Session?
   public internal(set) var children: [Session] = []
+  /// Set for a subagent, whose parent is the session or agent that started it.
+  public internal(set) var agent: SessionAgent?
   /// The attached process, from `Workspace.start` or `Workspace.open`. It stays after the process exits so its exit status and task list stay readable.
   public internal(set) var live: LiveSession?
   /// The other process that has this session open. Nil while it runs here or nowhere.
@@ -96,6 +114,28 @@ public final class Session: Identifiable {
   public var lastTurnStartedAt: Date? { transcript.turns.last?.startedAt ?? unloadedHistory?.lastStartedAt }
 
   public var title: String? { appTitle ?? customTitle ?? lastPrompt }
+
+  /// The session whose process runs a subagent, at the top of its agents; the session itself for one that is not a subagent.
+  public var agentRoot: Session? {
+    var root: Session? = self
+
+    while let session = root, session.agent != nil { root = session.parent }
+
+    return root
+  }
+
+  /// A subagent's task in its root session's transcript, which holds every agent's, while that transcript is read.
+  public var agentTask: ClaudeTask? { agent.flatMap { agentRoot?.transcript.task($0.toolUseId) } }
+
+  /// A subagent is running while its task is active, or, with its root session's transcript unread, until the CLI marks it finished
+  /// while a process has that session open.
+  public var isAgentRunning: Bool {
+    guard let agent else { return false }
+
+    if let task = agentTask { return task.status.isActive }
+
+    return !agent.isFinished && (agentRoot?.live?.isRunning == true || agentRoot?.owner != nil)
+  }
 
   /// A turn ended, here or in the desktop app, after the session was last shown in either.
   public var isUnread: Bool {
