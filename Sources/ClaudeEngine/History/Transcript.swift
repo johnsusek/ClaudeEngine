@@ -12,15 +12,6 @@ public struct LineDelta: Sendable, Hashable {
     added = lines.count { $0.hasPrefix("+") }
     removed = lines.count { $0.hasPrefix("-") }
   }
-
-  init(added: Int, removed: Int) {
-    self.added = added
-    self.removed = removed
-  }
-
-  static func + (left: LineDelta, right: LineDelta) -> LineDelta {
-    LineDelta(added: left.added + right.added, removed: left.removed + right.removed)
-  }
 }
 
 /// An Edit or Write tool output's `structuredPatch` as diff lines, with a hunk header before each hunk, which gives the hunk's line numbers.
@@ -43,17 +34,6 @@ public func patchLines(_ output: JSONValue?) -> [String]? {
 
     return ["@@ -\(oldStart),\(oldLines) +\(newStart),\(newLines) @@"] + lines
   }
-}
-
-/// A file the session's Edit and Write calls changed.
-public struct ChangedFile: Sendable, Hashable, Identifiable {
-  public let path: String
-  /// Lines added and removed, summed across the calls that changed the file.
-  public internal(set) var lineDelta: LineDelta
-  /// The file did not exist until this session wrote it.
-  public internal(set) var isCreated: Bool
-
-  public var id: String { path }
 }
 
 /// A tool_use block paired with its tool_result.
@@ -206,10 +186,6 @@ public struct Transcript: Sendable {
   public private(set) var toolCalls: [ToolCall] = []
   /// Agents, background Bash commands, monitors and workflows.
   public internal(set) var tasks: [ClaudeTask] = []
-  /// The files Edit and Write calls changed, subagents' calls included, in the order they were first changed.
-  /// A transcript loaded from disk reads every subagent after the main thread, so there a subagent's files come last.
-  /// Failed calls do not count, and changes made through Bash are not tracked.
-  public private(set) var changedFiles: [ChangedFile] = []
   private var toolCallIndex: [String: Int] = [:]
   /// The date on the newest dated frame of any thread, which stands in for frames that carry none.
   var latestDate: Date?
@@ -262,20 +238,6 @@ public struct Transcript: Sendable {
       tasks[index].status = .stopped
       tasks[index].settleEnd(at: tasks[index].messages.last?.timestamp ?? latestDate)
     }
-  }
-
-  /// Adds a finished Edit or Write call's lines to its file's entry in `changedFiles`.
-  private mutating func recordChange(by call: ToolCall) {
-    guard let delta = call.lineDelta, let path = call.output?["filePath"]?.string ?? call.input["file_path"]?.string else { return }
-    let isCreated = call.output?["type"]?.string == "create"
-
-    guard let index = changedFiles.firstIndex(where: { $0.path == path }) else {
-      changedFiles.append(ChangedFile(path: path, lineDelta: delta, isCreated: isCreated))
-      return
-    }
-
-    changedFiles[index].lineDelta = changedFiles[index].lineDelta + delta
-    changedFiles[index].isCreated = changedFiles[index].isCreated || isCreated
   }
 
   public mutating func apply(_ message: Message) {
@@ -353,7 +315,6 @@ public struct Transcript: Sendable {
           toolCalls[index].endedAt = message.timestamp
           toolCalls[index].nonExecution = user.nonExecution[toolUseId]
           toolCalls[index].meta = user.toolMeta
-          recordChange(by: toolCalls[index])
         }
 
         // SendMessage to a stopped agent, as after a restart, runs it again under its old Agent call.
