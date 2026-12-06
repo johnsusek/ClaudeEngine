@@ -19,6 +19,8 @@ public final class LiveSession {
   public private(set) var initializeInfo: InitializeInfo?
   /// The CLI's own line on what it is doing now, from `system/task_summary`. Nil between turns, and for a host the CLI sends no summaries.
   public private(set) var activity: String?
+  /// The CLI's guess at the next prompt, from `prompt_suggestion`. Nil from the start of the next turn.
+  public private(set) var promptSuggestion: String?
   /// The model the next request will use, as the CLI resolves it, such as `claude-opus-5-5`.
   public private(set) var model: String?
   /// low, medium, high, xhigh or max. Nil for a model without effort levels.
@@ -276,6 +278,8 @@ public final class LiveSession {
         if let mode = status.permissionMode { follow(mode) }
       case .titleChanged(let title):
         session?.customTitle = title.isEmpty ? nil : title
+      case .promptSuggestion(let text):
+        promptSuggestion = text.isEmpty ? nil : text
       case .systemInit(let info):
         model = info.model
         follow(info.permissionMode)
@@ -312,6 +316,7 @@ public final class LiveSession {
       }
     case .stateChanged(let state):
       self.state = state
+      if state == .running { promptSuggestion = nil }
     case .requestWithdrawn(let requestId):
       withdraw(requestId)
     case .unhandledControlRequest(let request):

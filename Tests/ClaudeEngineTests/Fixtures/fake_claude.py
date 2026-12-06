@@ -15,7 +15,7 @@ def flag(name, default):
   return sys.argv[sys.argv.index(name) + 1] if name in sys.argv else default
 
 # What the session runs with: launch flags first, then whatever the control requests change.
-state = {"model": models.get(flag("--model", "default"), flag("--model", "default")), "effort": flag("--effort", "medium"), "mode": flag("--permission-mode", "default"), "fastMode": False}
+state = {"model": models.get(flag("--model", "default"), flag("--model", "default")), "effort": flag("--effort", "medium"), "mode": flag("--permission-mode", "default"), "fastMode": False, "suggestions": False, "suggestionsPaused": False}
 
 def set_mode(mode):
   state["mode"] = mode
@@ -43,6 +43,9 @@ def result(text):
 def finish(text):
   emit({"type": "result", "subtype": "success", "is_error": False, "duration_ms": 5, "duration_api_ms": 4, "num_turns": 1, "result": text, "stop_reason": "end_turn", "session_id": session, "total_cost_usd": 0.01, "usage": {"input_tokens": 3, "output_tokens": 2}})
 
+  if state["suggestions"] and not state["suggestionsPaused"]:
+    emit({"type": "prompt_suggestion", "suggestion": "after " + text, "uuid": "s-%d" % len(turns), "session_id": session})
+
 def system_init():
   emit({"type": "system", "subtype": "init", "cwd": "/tmp", "session_id": session, "model": state["model"], "permissionMode": state["mode"], "tools": ["Bash"], "mcp_servers": [], "slash_commands": ["compact"], "output_style": "default", "apiKeySource": "none", "claude_code_version": "9.9.9", "skills": [], "plugins": []})
 
@@ -56,6 +59,7 @@ def control(request_id, request):
   subtype = request.get("subtype")
 
   if subtype == "initialize":
+    state["suggestions"] = request.get("promptSuggestions", False)
     # Connects each host server the way the CLI does, right after answering.
     for server in request.get("sdkMcpServers") or []:
       threading.Timer(0.05, lambda server=server: (
@@ -95,6 +99,9 @@ def control(request_id, request):
     success(request_id, {"events": [], "hooks": [{"event": "PreToolUse", "matcher": "Bash", "source": "userSettings", "sourceLabel": "User", "type": "command", "displayText": "lint.sh"}], "eventCatalog": [{"name": "PreToolUse", "summary": "Before tool execution", "supportsMatcher": True}]})
   elif subtype == "get_task_output":
     success(request_id, {"output": "line 1\n", "total_bytes": 7, "truncated": False})
+  elif subtype == "set_prompt_suggestions_paused":
+    state["suggestionsPaused"] = request["paused"]
+    success(request_id, {})
   elif subtype in ("stop_task", "update_settings"):
     success(request_id, {"echo": request})
   elif subtype == "get_settings":

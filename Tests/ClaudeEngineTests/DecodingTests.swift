@@ -49,6 +49,8 @@ struct DecodingTests {
         #expect(status.permissionMode == nil)
       case .titleChanged(let title):
         kinds.append("title:\(title)")
+      case .promptSuggestion(let text):
+        kinds.append("suggestion:\(text)")
       case .system(let subtype):
         kinds.append("system:\(subtype)")
       case .unknown(let type):

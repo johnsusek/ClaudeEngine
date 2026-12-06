@@ -36,6 +36,10 @@ public struct SessionOptions: Sendable {
   public var enableFileCheckpointing = false
   /// Echoes each sent user message back as a `user` message with `isReplay`, confirming when it was taken.
   public var replayUserMessages = false
+  /// Asks for a predicted next prompt after each turn, sent as a `prompt_suggestion` message. Each one is another model request.
+  public var promptSuggestions = false
+  /// Asks for a model-written one-line status on each running subagent, sent as `task_progress` summaries.
+  public var agentProgressSummaries = false
   /// Added to the inherited environment.
   public var environment: [String: String] = [:]
   /// Appended last, for flags this struct does not cover.
@@ -48,6 +52,15 @@ public struct SessionOptions: Sendable {
 
   public init(workingDirectory: URL) {
     self.workingDirectory = workingDirectory
+  }
+
+  /// The `initialize` request's fields. The CLI reads these only from the request, not from flags.
+  func initializeFields(hostServers: [String]) -> [String: JSONValue] {
+    var fields: [String: JSONValue] = [:]
+    if !hostServers.isEmpty { fields["sdkMcpServers"] = .array(hostServers.map { .string($0) }) }
+    if promptSuggestions { fields["promptSuggestions"] = true }
+    if agentProgressSummaries { fields["agentProgressSummaries"] = true }
+    return fields
   }
 
   func environment(searchPath: String) -> [String: String] {

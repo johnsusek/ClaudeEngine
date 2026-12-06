@@ -28,6 +28,8 @@ public final class Workspace {
   @ObservationIgnored public var hostServers: @MainActor (Session) -> [HostServer] = { _ in [] }
   /// Added to every session's system prompt.
   @ObservationIgnored public var appendSystemPrompt: String?
+  /// Whether launches ask for a suggested next prompt after each turn. Applies from a session's next start or resume.
+  @ObservationIgnored public var promptSuggestions = false
   @ObservationIgnored private var sessionsById: [String: Session] = [:]
   @ObservationIgnored private var records: [String: Record] = [:]
   @ObservationIgnored private var desktopSessions = DesktopSessions()
@@ -456,6 +458,8 @@ public final class Workspace {
     options.effort = session.settings.effort
     options.permissionMode = session.settings.permissionMode
     options.appendSystemPrompt = appendSystemPrompt
+    options.promptSuggestions = promptSuggestions
+    options.agentProgressSummaries = true
     configure(&options)
     return options
   }

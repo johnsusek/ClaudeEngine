@@ -137,7 +137,7 @@ public actor ClaudeSession {
     let changes = commandChanges
 
     do {
-      let info = try decode(InitializeInfo.self, from: try await request("initialize", hostServers.isEmpty ? [:] : ["sdkMcpServers": .array(hostServers.map { .string($0.name) })]), subtype: "initialize")
+      let info = try decode(InitializeInfo.self, from: try await request("initialize", options.initializeFields(hostServers: hostServers.map(\.name))), subtype: "initialize")
       initializeInfo = info
 
       if commandChanges == changes { commands = info.commands }
@@ -199,6 +199,11 @@ public actor ClaudeSession {
   /// Overlays settings for this session only, such as `fastMode`, `outputStyle` or `effortLevel`.
   public func applySettings(_ settings: [String: JSONValue]) async throws {
     try await request("apply_flag_settings", ["settings": .object(settings)])
+  }
+
+  /// Stops (true) or resumes (false) prompt suggestions while no prompt is on screen. A new process starts unpaused.
+  public func setPromptSuggestionsPaused(_ paused: Bool) async throws {
+    _ = try await request("set_prompt_suggestions_paused", ["paused": .bool(paused)])
   }
 
   public func setFastMode(_ enabled: Bool) async throws {

@@ -12,6 +12,8 @@ public struct Message: Sendable {
     case status(SystemStatus)
     /// `system/session_title_changed`: the session's name, after each rename and at launch when it has one. AI titles do not count.
     case titleChanged(String)
+    /// `prompt_suggestion`: the predicted next prompt, after each turn when `SessionOptions.promptSuggestions` is on.
+    case promptSuggestion(String)
     case system(subtype: String)
     case assistant(AssistantMessage)
     case user(UserMessage)
@@ -60,6 +62,8 @@ public struct Message: Sendable {
       kind = .user(try decoder.decode(UserMessage.self, from: data))
     case "result":
       kind = .result(try decoder.decode(ResultMessage.self, from: data))
+    case "prompt_suggestion":
+      kind = .promptSuggestion(raw["suggestion"]?.string ?? "")
     case "stream_event":
       kind = .streamEvent(try decoder.decode(StreamEvent.self, from: data))
     default:

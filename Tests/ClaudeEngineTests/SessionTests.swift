@@ -4,10 +4,11 @@ import Testing
 
 @Suite(.timeLimit(.minutes(1)))
 struct SessionTests {
-  func makeSession(permissionHandler: PermissionHandler? = nil, elicitationHandler: ElicitationHandler? = nil, hostServers: [HostServer] = []) throws -> ClaudeSession {
+  func makeSession(permissionHandler: PermissionHandler? = nil, elicitationHandler: ElicitationHandler? = nil, hostServers: [HostServer] = [], configure: (inout SessionOptions) -> Void = { _ in }) throws -> ClaudeSession {
     let script = try #require(Bundle.module.url(forResource: "fake_claude", withExtension: "py", subdirectory: "Fixtures"))
     var options = SessionOptions(workingDirectory: FileManager.default.temporaryDirectory)
     options.installation = ClaudeInstallation(executable: script, searchPath: "/usr/bin:/bin")
+    configure(&options)
     return ClaudeSession(options: options, permissionHandler: permissionHandler, elicitationHandler: elicitationHandler, hostServers: hostServers)
   }
 
@@ -64,6 +65,39 @@ struct SessionTests {
     #expect(seen == ["init", "delta", "assistant"])
     #expect(await session.systemInit?.sessionId == "11111111-2222-3333-4444-555555555555")
     await session.close()
+  }
+
+  @Test func promptSuggestionsFollowTurnsUntilPaused() async throws {
+    let session = try makeSession(configure: { $0.promptSuggestions = true })
+    var events = session.events.makeAsyncIterator()
+    try await session.start()
+    try await session.send("hello")
+
+    let suggestion = await waitFor(&events) { event -> String? in
+      guard case .message(let message) = event, case .promptSuggestion(let text) = message.kind else { return nil }
+      return text
+    }
+
+    #expect(suggestion == "after echo: hello")
+    try await session.setPromptSuggestionsPaused(true)
+    try await session.send("again")
+    var suggested = false
+
+    _ = await waitFor(&events) { event -> String? in
+      if case .message(let message) = event, case .promptSuggestion = message.kind { suggested = true }
+      return resultText(event)
+    }
+
+    #expect(!suggested)
+    await session.close()
+  }
+
+  @Test func initializeCarriesOnlyTheFlagsThatAreOn() {
+    var options = SessionOptions(workingDirectory: FileManager.default.temporaryDirectory)
+    #expect(options.initializeFields(hostServers: []).isEmpty)
+    options.promptSuggestions = true
+    options.agentProgressSummaries = true
+    #expect(options.initializeFields(hostServers: ["app"]) == ["sdkMcpServers": ["app"], "promptSuggestions": true, "agentProgressSummaries": true])
   }
 
   @Test func allowSendsDecisionAndChosenRule() async throws {
