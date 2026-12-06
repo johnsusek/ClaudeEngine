@@ -4,7 +4,7 @@
 
 A Swift library that runs [Claude Code](https://code.claude.com) as one long-lived process and talks to it over stream-json and the control protocol. It has no UI. A host app builds its own screens on top of it; [Theseus](https://github.com/johnsusek/Theseus) is one. It is an independent project, not made or endorsed by Anthropic.
 
-Anthropic's Agent SDK exists for TypeScript and Python only. ClaudeEngine speaks the same wire protocol from Swift, so a Mac app can drive the `claude` CLI directly without a Node sidecar.
+Anthropic's Agent SDK exists for TypeScript and Python only. With the same wire protocol in Swift, a Mac app can drive the `claude` CLI directly without a Node sidecar.
 
 ## Features
 
