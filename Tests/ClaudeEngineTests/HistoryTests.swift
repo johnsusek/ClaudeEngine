@@ -225,6 +225,31 @@ struct HistoryTests {
     #expect(transcript.turns[0].items.map(\.content) == [.text("Working."), .compaction(trigger: "auto"), .text("Done.")])
   }
 
+  /// Lines written for the user stay in their turn as notices, and the logged duration stands in for a turn without a result.
+  @Test func keepsNoticesAndTurnDuration() throws {
+    let file = FileManager.default.temporaryDirectory.appending(path: "claude-history-\(UUID().uuidString).jsonl")
+    defer { try? FileManager.default.removeItem(at: file) }
+
+    let retry: JSONValue = ["type": "system", "subtype": "api_error", "uuid": "e1", "level": "error", "error": ["message": "Connection error.", "formatted": "Connection lost while your computer was asleep"], "retryAttempt": 1, "maxRetries": 10]
+    let pullRequest: JSONValue = ["type": "pr-link", "prNumber": 12, "prUrl": "https://github.com/owner/repo/pull/12", "prRepository": "owner/repo", "timestamp": "2026-11-22T18:00:44.803Z"]
+
+    try write([
+      ["type": "user", "uuid": "u1", "turnPosition": ["turnIndex": 1], "turnOrigin": "human", "timestamp": "2026-11-22T18:00:00.000Z", "message": ["role": "user", "content": "Open a PR"]],
+      retry,
+      assistant("m1", ["type": "text", "text": "Opened."]),
+      pullRequest,
+      ["type": "system", "subtype": "stop_hook_summary", "uuid": "s1"],
+      ["type": "system", "subtype": "turn_duration", "uuid": "d1", "durationMs": 61000, "timestamp": "2026-11-22T18:01:05.000Z"],
+      ["type": "system", "subtype": "hook_started", "uuid": "h1"]
+    ], to: file)
+
+    let transcript = try Transcript(contentsOf: file)
+
+    #expect(transcript.turns.count == 1)
+    #expect(transcript.turns[0].items.map(\.content) == [.notice("api_error", line: retry), .text("Opened."), .notice("pr-link", line: pullRequest)])
+    #expect(transcript.turns[0].duration == .seconds(61))
+  }
+
   /// CLI 2.1.219 to 2.1.246 marked a prompt with `origin` and wrote no `turnPosition`.
   @Test func splitsTurnsWithoutTurnPosition() throws {
     let file = FileManager.default.temporaryDirectory.appending(path: "claude-history-\(UUID().uuidString).jsonl")

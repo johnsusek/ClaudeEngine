@@ -115,6 +115,8 @@ public struct TurnItem: Sendable, Hashable, Identifiable {
     case prompt([ContentBlock], origin: String?, handback: Handback? = nil)
     /// `system/compact_boundary`: the CLI summarized the conversation before this point. `trigger` is `manual` or `auto`.
     case compaction(trigger: String?)
+    /// A line the CLI wrote for the user, not the model: its `system` subtype or record type, one of `Transcript.noticeTypes`, and the whole line.
+    case notice(String, line: JSONValue)
   }
 
   /// The tool_use id for a tool call; otherwise the message's uuid and the block's index, which a reload from disk keeps.
@@ -149,6 +151,8 @@ public struct Turn: Sendable, Identifiable {
   /// The date on the turn's first dated frame, which is the prompt when the session replays user messages.
   public internal(set) var startedAt: Date?
   var lastFrameAt: Date?
+  /// The `system/turn_duration` line the CLI writes when a turn stops.
+  var loggedDuration: Duration?
   var isEnded = false
   var isInterrupted = false
 
@@ -158,10 +162,12 @@ public struct Turn: Sendable, Identifiable {
     return result.map { $0.isError ? .failed : .completed } ?? (isEnded ? .ended : .running)
   }
 
-  /// How long the turn took: the result frame's `durationMs`, or the span of its dated frames
-  /// for a turn that ended without a result. Nil while the turn runs.
+  /// How long the turn took: the result frame's `durationMs`, else the CLI's `turn_duration` line, else the span of its dated frames
+  /// for a turn that ended without either. Nil while the turn runs.
   public var duration: Duration? {
     if let result { return .milliseconds(result.durationMs) }
+
+    if let loggedDuration { return loggedDuration }
 
     return isEnded ? Duration(from: startedAt, to: lastFrameAt) : nil
   }
@@ -180,6 +186,10 @@ extension Duration {
 /// groups the main thread into turns, pairs every tool call with its result and tracks tasks.
 /// Stream events are skipped; feed them to a renderer directly.
 public struct Transcript: Sendable {
+  /// The `system` subtypes and record types that become `TurnItem.Content.notice`: a failed API request the CLI retried, a note such as
+  /// an idle compaction, what a local slash command printed, and a pull request the session opened.
+  public static let noticeTypes: Set = ["api_error", "informational", "local_command", "pr-link"]
+
   public private(set) var messages: [Message] = []
   public private(set) var turns: [Turn] = []
   /// Every tool call in the session, subagents' included.
@@ -350,7 +360,13 @@ public struct Transcript: Sendable {
         turns[turns.count - 1].items.append(TurnItem(id: "\(itemPrefix)#0", content: .compaction(trigger: trigger)))
       }
 
+      if subtype == "turn_duration", parent == nil, !turns.isEmpty, let milliseconds = message.raw["durationMs"]?.int { turns[turns.count - 1].loggedDuration = .milliseconds(milliseconds) }
+
+      if Self.noticeTypes.contains(subtype), parent == nil, turnIsOpen { turns[turns.count - 1].items.append(TurnItem(id: "\(itemPrefix)#0", content: .notice(subtype, line: message.raw))) }
+
       applyTaskFrame(subtype, message.raw)
+    case .unknown(let type):
+      if Self.noticeTypes.contains(type), parent == nil, turnIsOpen { turns[turns.count - 1].items.append(TurnItem(id: "\(itemPrefix)#0", content: .notice(type, line: message.raw))) }
     default:
       break
     }

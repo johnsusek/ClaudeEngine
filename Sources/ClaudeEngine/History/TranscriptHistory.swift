@@ -57,7 +57,7 @@ extension Transcript {
   }
 
   /// Reshapes a transcript line into the stream-json frame the CLI would have sent. Nil for lines that are not messages,
-  /// a compaction's boundary aside, and for compaction summaries, which the CLI wrote for the model, not the user.
+  /// a compaction's boundary, a turn's duration and the notice lines aside, and for compaction summaries, which the CLI wrote for the model, not the user.
   /// `opensTurn` marks a main-thread prompt, where the previous turn ends: a line with `turnPosition`, or with `origin` in a file that has no `turnPosition`.
   /// `endsTurn` marks the stop hooks' summary, which the CLI writes when a main-thread turn stops.
   /// A line that is not JSON even after repairing lone surrogates is skipped, as the CLI skips it: one cut off while another process
@@ -77,6 +77,11 @@ extension Transcript {
 
     if parentToolUseId == nil, line["type"]?.string == "system", line["subtype"]?.string == "stop_hook_summary" { return HistoryEntry(endsTurn: true) }
     if parentToolUseId == nil, line["type"]?.string == "system", line["subtype"]?.string == "compact_boundary" { return HistoryEntry(message: try Message.decode(line, from: data)) }
+
+    // A turn's duration and the lines that show as notices.
+    if parentToolUseId == nil, let type = line["type"]?.string == "system" ? line["subtype"]?.string : line["type"]?.string, type == "turn_duration" || Transcript.noticeTypes.contains(type) {
+      return HistoryEntry(message: try Message.decode(line, from: data))
+    }
 
     // A message the user sent while a turn ran, a task's notice, or a subagent's hand-back, is kept only as an attachment line;
     // it reads as the echo of a prompt taken mid-turn.
