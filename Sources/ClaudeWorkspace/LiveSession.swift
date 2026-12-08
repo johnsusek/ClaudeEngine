@@ -299,7 +299,7 @@ public final class LiveSession {
 
               return assistant.message.content
             }
-            session.closing = TranscriptSummary.closing(of: replies) ?? session.closing
+            session.closing = TranscriptSummary.closing(of: replies)
           }
 
           do {
