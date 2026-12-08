@@ -118,6 +118,7 @@ By default the engine finds `claude` on the login shell's PATH and passes that P
 - Marketplaces: `marketplaces()`, `addMarketplace`, `removeMarketplace`, `updateMarketplace`
 - MCP config: `addMcpServer`, `removeMcpServer`, `loginMcpServer` (OAuth in the browser), `logoutMcpServer`
 - Background sessions: `backgroundSessions`, `startBackgroundSession`, `backgroundLogs`, `stopBackgroundSession`, `respawnBackgroundSession`, `removeBackgroundSession`
+- Side queries: `query(_:system:schema:as:model:)` asks Haiku (by default) one question through `claude -p` with tools, MCP servers, settings and session saving off, and decodes the `structured_output` the CLI holds to a JSON Schema. Host apps use it for small judgments such as naming topics.
 
 `ClaudeWorktree.list(in:)` and `remove(from:deletingBranch:)` manage the worktrees that `--worktree` creates under `.claude/worktrees/`. Their locks outlive the session process, so `isInUse` checks whether the locking pid is still running.
 

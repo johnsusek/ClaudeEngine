@@ -4,7 +4,13 @@ import json, os, sys
 
 args = sys.argv[1:]
 
-if args[:2] == ["plugin", "list"]:
+if args[:1] == ["-p"]:
+  prompt = sys.stdin.read()
+  if prompt == "refuse":
+    print(json.dumps({"type": "result", "subtype": "error_max_structured_output_retries", "is_error": True}))
+  else:
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "structured_output": {"argv": args, "prompt": prompt, "cwd": os.getcwd()}}))
+elif args[:2] == ["plugin", "list"]:
   print(json.dumps({"installed": [{"id": "demo@market", "version": "1.0.0", "scope": "user", "enabled": True, "installPath": "/tmp/demo", "lastUpdated": "2026-01-01T00:00:00Z", "projectEnabled": False}], "available": [{"pluginId": "other@market", "name": "other", "description": "Other plugin", "marketplaceName": "market", "source": {"source": "github"}}] if "--available" in args else []}))
 elif args[:3] == ["plugin", "marketplace", "list"]:
   print(json.dumps([{"name": "market", "source": "github", "repo": "owner/market", "installLocation": "/tmp/market"}]))

@@ -79,6 +79,32 @@ public struct ClaudeCLI: Sendable {
     _ = try await run(["plugin", "marketplace", "update"] + (name.map { [$0] } ?? []))
   }
 
+  // MARK: - Side queries
+
+  /// Asks `model` one question headlessly with no tools, MCP servers, settings, slash commands or saved session, and decodes
+  /// its answer, which the CLI holds to `schema`, a JSON Schema object. Runs in an empty folder so no project CLAUDE.md loads;
+  /// `workingDirectory` is not used.
+  public func query<Answer: Decodable>(_ prompt: String, system: String, schema: JSONValue, as type: Answer.Type, model: String = "haiku") async throws -> Answer {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "ClaudeEngineQuery", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let schemaText = String(decoding: try schema.encoded(), as: UTF8.self)
+    let arguments = ["-p", "--model", model, "--tools", "", "--output-format", "json", "--json-schema", schemaText, "--no-session-persistence", "--strict-mcp-config", "--disable-slash-commands", "--setting-sources", "", "--system-prompt", system]
+    let output = try await runCommand(installation.executable, arguments, in: folder, environment: ["PATH": installation.searchPath], input: prompt)
+    let result: JSONValue
+
+    do {
+      result = try JSONValue(parsing: Data(output.utf8))
+    } catch {
+      throw EngineError.invalidResponse("claude -p: \(error)")
+    }
+
+    guard result["is_error"] != true, let answer = result["structured_output"], answer != .null else {
+      throw EngineError.invalidResponse("claude -p: \(result["result"]?.string ?? result["subtype"]?.string ?? "no structured output")")
+    }
+
+    return try answer.decode(type)
+  }
+
   // MARK: - Background sessions
 
   /// Sessions `claude agents` lists. `includeCompleted` adds finished background sessions.
