@@ -739,6 +739,97 @@ struct WorkspaceTests {
     await resumed.close()
   }
 
+  /// A scratch folder holding `notes.md` and `src/app.js`, and its session's transcript and one subagent, written as the CLI writes them:
+  /// the real path as `cwd`, slashes unescaped.
+  func writeScratchSession(_ id: String, in workspace: Workspace) throws -> URL {
+    let files = FileManager.default
+    let folder = workspace.scratchDirectory.appending(path: "scratch-2026-12-08-a1b2c3")
+    try files.createDirectory(at: folder.appending(path: "src"), withIntermediateDirectories: true)
+    try "# Notes".write(to: folder.appending(path: "notes.md"), atomically: true, encoding: .utf8)
+    try "let app = 1".write(to: folder.appending(path: "src/app.js"), atomically: true, encoding: .utf8)
+    let real = URL(filePath: String(cString: realpath(folder.path, nil)))
+    let directory = projectsDirectory.appending(path: Workspace.transcriptFolderName(real.path))
+    try files.createDirectory(at: directory.appending(path: "\(id)/subagents"), withIntermediateDirectories: true)
+    try files.createDirectory(at: directory.appending(path: "memory"), withIntermediateDirectories: true)
+    let prompt = #"{"type":"user","cwd":"\#(real.path)","timestamp":"2026-12-08T10:00:00.000Z","message":{"role":"user","content":"Quote \"cwd\":\"\#(real.path)\" as is"}}"#
+    try (prompt + "\n").write(to: directory.appending(path: "\(id).jsonl"), atomically: true, encoding: .utf8)
+    try (#"{"type":"user","isSidechain":true,"cwd":"\#(real.path)/src","message":{"role":"user","content":"Scan"}}"# + "\n").write(to: directory.appending(path: "\(id)/subagents/agent-x.jsonl"), atomically: true, encoding: .utf8)
+    return real
+  }
+
+  @Test func movingAScratchSessionTakesItsFilesAndTranscriptToTheFolder() async throws {
+    defer { try? FileManager.default.removeItem(at: root) }
+    let files = FileManager.default
+    let workspace = try makeWorkspace()
+    let scratch = try writeScratchSession("s", in: workspace)
+    let destination = root.appending(path: "dest")
+    try files.createDirectory(at: destination, withIntermediateDirectories: true)
+    try await workspace.reload()
+    let session = try #require(workspace.session("s"))
+    let oldDirectory = try #require(session.transcriptFile?.deletingLastPathComponent())
+    #expect(session.project?.isScratch == true)
+
+    try await workspace.move(session, to: destination)
+
+    let real = URL(filePath: String(cString: realpath(destination.path, nil)), directoryHint: .isDirectory)
+    let directory = projectsDirectory.appending(path: Workspace.transcriptFolderName(real.path))
+    let transcript = try String(contentsOf: directory.appending(path: "s.jsonl"), encoding: .utf8)
+    #expect(try String(contentsOf: destination.appending(path: "src/app.js"), encoding: .utf8) == "let app = 1")
+    #expect(files.fileExists(atPath: destination.appending(path: "notes.md").path))
+    #expect(!files.fileExists(atPath: scratch.path))
+    #expect(!files.fileExists(atPath: oldDirectory.path))
+    #expect(transcript.contains(#""cwd":"\#(real.path)""#))
+    #expect(transcript.contains(#"Quote \"cwd\":\"\#(scratch.path)\" as is"#))
+    #expect(try String(contentsOf: directory.appending(path: "s/subagents/agent-x.jsonl"), encoding: .utf8).contains(#""cwd":"\#(real.path)/src""#))
+    #expect(session.project?.path == real.standardizedFileURL)
+    #expect(session.transcriptFile?.path == directory.appending(path: "s.jsonl").path)
+
+    let reloaded = try makeWorkspace()
+    try await reloaded.reload()
+    #expect(reloaded.session("s")?.project?.path == real.standardizedFileURL)
+    #expect(reloaded.projects.allSatisfy { !$0.isScratch })
+  }
+
+  @Test func movingOntoATakenNameMovesNothing() async throws {
+    defer { try? FileManager.default.removeItem(at: root) }
+    let files = FileManager.default
+    let workspace = try makeWorkspace()
+    let scratch = try writeScratchSession("s", in: workspace)
+    let destination = root.appending(path: "dest")
+    try files.createDirectory(at: destination.appending(path: "src"), withIntermediateDirectories: true)
+    try await workspace.reload()
+    let session = try #require(workspace.session("s"))
+    let transcript = try #require(session.transcriptFile)
+
+    await #expect(throws: EngineError.self) { try await workspace.move(session, to: destination) }
+
+    #expect(files.fileExists(atPath: scratch.appending(path: "notes.md").path))
+    #expect(!files.fileExists(atPath: destination.appending(path: "notes.md").path))
+    #expect(files.fileExists(atPath: transcript.path))
+    #expect(session.project?.isScratch == true)
+  }
+
+  @Test func closingASessionThatNeverRanRemovesItsEmptyScratchFolder() async throws {
+    defer { try? FileManager.default.removeItem(at: root) }
+    let workspace = try makeWorkspace()
+    let empty = try await workspace.start(in: workspace.scratchDirectory)
+    let used = try await workspace.start(in: workspace.scratchDirectory)
+    try "kept".write(to: used.workingDirectory.appending(path: "a.txt"), atomically: true, encoding: .utf8)
+
+    try await workspace.close(empty)
+    try await workspace.close(used)
+
+    #expect(!FileManager.default.fileExists(atPath: empty.workingDirectory.path))
+    #expect(FileManager.default.fileExists(atPath: used.workingDirectory.appending(path: "a.txt").path))
+  }
+
+  @Test func transcriptFolderNamesFollowTheCLI() {
+    #expect(Workspace.transcriptFolderName("/Users/j/Library/Application Support/Theseus/Scratch/scratch-2026-12-08-a1b2c3") == "-Users-j-Library-Application-Support-Theseus-Scratch-scratch-2026-12-08-a1b2c3")
+    #expect(Workspace.transcriptFolderName("/tmp/café😀") == "-tmp-caf---")
+    // From the CLI's own function, run in node.
+    #expect(Workspace.transcriptFolderName("/" + String(repeating: "a", count: 250) + "/é😀") == "-" + String(repeating: "a", count: 199) + "-ltwk50")
+  }
+
   @Test func blankSessionWithoutPicksLeavesNoRecord() async throws {
     defer { try? FileManager.default.removeItem(at: root) }
     let workspace = try makeWorkspace()

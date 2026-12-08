@@ -179,12 +179,106 @@ public final class Workspace {
   }
 
   /// Closes the session's process. A session that never ran a turn has nothing on disk,
-  /// so it also leaves the workspace and `records.json`.
+  /// so it also leaves the workspace and `records.json`, and the empty folder `start` made for it in Scratch goes too.
   public func close(_ session: Session) async throws {
     let neverRan = session.transcriptFile == nil && session.transcript.turns.isEmpty
     let forgotten = Result { if neverRan { try forget(session) } }
     await session.live?.close()
+
+    let folder = session.workingDirectory.standardizedFileURL
+
+    if neverRan, folder.deletingLastPathComponent() == scratchDirectory, (try? FileManager.default.contentsOfDirectory(atPath: folder.path))?.isEmpty == true {
+      try? FileManager.default.removeItem(at: folder)
+    }
+
     try forgotten.get()
+  }
+
+  /// Moves everything in the session's folder into `folder`, and its transcript with it, so the session files under `folder` from now on.
+  /// Refuses, moving nothing, when `folder` already has an item named as one of the session's. A running process closes first, and the
+  /// next send resumes the session in `folder`. The emptied folder and transcript directory are removed.
+  public func move(_ session: Session, to folder: URL) async throws {
+    if let owner = session.owner { throw EngineError.openElsewhere(pid: owner.pid) }
+
+    let files = FileManager.default
+    // The CLI writes the real path, as the file system spells it, as `cwd` and names the transcript directory after it.
+    let sourcePath = Self.realPath(session.workingDirectory)
+    let destinationPath = Self.realPath(folder)
+    let source = URL(filePath: sourcePath, directoryHint: .isDirectory)
+    let destination = URL(filePath: destinationPath, directoryHint: .isDirectory)
+
+    // The source folder is removed at the end, which would take a destination inside it along.
+    guard destinationPath != sourcePath, !destinationPath.hasPrefix(sourcePath + "/") else { throw CocoaError(.fileWriteInvalidFileName, userInfo: [NSFilePathErrorKey: destinationPath]) }
+
+    let items = try files.contentsOfDirectory(at: source, includingPropertiesForKeys: nil).filter { $0.lastPathComponent != ".DS_Store" }
+
+    if let taken = items.first(where: { files.fileExists(atPath: destination.appending(path: $0.lastPathComponent).path) }) {
+      throw EngineError.nameTaken(name: taken.lastPathComponent, folder: destination)
+    }
+
+    await session.live?.close()
+
+    for item in items { try files.moveItem(at: item, to: destination.appending(path: item.lastPathComponent)) }
+
+    let oldDirectory = session.transcriptFile?.deletingLastPathComponent() ?? projectsDirectory.appending(path: Self.transcriptFolderName(sourcePath))
+    let transcript = oldDirectory.appending(path: "\(session.id).jsonl")
+    var moved: URL?
+
+    if files.fileExists(atPath: transcript.path) {
+      let newDirectory = projectsDirectory.appending(path: Self.transcriptFolderName(destinationPath))
+      try files.createDirectory(at: newDirectory, withIntermediateDirectories: true)
+
+      for item in [transcript, oldDirectory.appending(path: session.id)] where files.fileExists(atPath: item.path) {
+        try files.moveItem(at: item, to: newDirectory.appending(path: item.lastPathComponent))
+      }
+
+      let file = newDirectory.appending(path: transcript.lastPathComponent)
+      let agents = (try? files.contentsOfDirectory(at: newDirectory.appending(path: "\(session.id)/subagents"), includingPropertiesForKeys: nil)) ?? []
+      // `TranscriptSummary` files a session under the first `cwd` it reads. Text quoted inside a message has its quotes escaped, so it never matches.
+      let encoder = JSONEncoder()
+      encoder.outputFormatting = .withoutEscapingSlashes
+      let old = Data(#""cwd":"#.utf8) + (try encoder.encode(sourcePath)).dropLast()
+      let new = Data(#""cwd":"#.utf8) + (try encoder.encode(destinationPath)).dropLast()
+
+      for jsonl in [file] + agents.filter({ $0.pathExtension == "jsonl" }) {
+        try Data(contentsOf: jsonl).replacing(old, with: new).write(to: jsonl, options: .atomic)
+      }
+
+      moved = file
+    }
+
+    session.workingDirectory = destination
+    session.transcriptFile = moved
+    session.historyReader = nil
+    session.summaryStamp = nil
+    rebuild()
+
+    // Only a .DS_Store is left in it.
+    try? files.removeItem(at: source)
+
+    // The CLI makes an empty `memory` folder in every transcript directory.
+    let leftovers = files.enumerator(at: oldDirectory, includingPropertiesForKeys: [.isDirectoryKey])?.compactMap { $0 as? URL } ?? []
+
+    if leftovers.allSatisfy({ (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }) { try? files.removeItem(at: oldDirectory) }
+  }
+
+  /// `URL.resolvingSymlinksInPath` drops `/private` from `/private/var`, which the CLI keeps, and `URL.path` decomposes accents the
+  /// file system may store composed.
+  private static func realPath(_ url: URL) -> String {
+    guard let resolved = url.withUnsafeFileSystemRepresentation({ $0.flatMap { realpath($0, nil) } }) else { return url.standardizedFileURL.path }
+    defer { free(resolved) }
+
+    return String(cString: resolved)
+  }
+
+  /// The folder under `projectsDirectory` the CLI keeps a working directory's transcripts in: each UTF-16 unit of the path but an ASCII
+  /// letter or digit becomes `-`, and a name over 200 units is cut there and ends in a hash of the path.
+  static func transcriptFolderName(_ path: String) -> String {
+    let units = path.utf16.map { unit in (48...57).contains(unit) || (65...90).contains(unit) || (97...122).contains(unit) ? unit : 45 }
+    guard units.count > 200 else { return String(decoding: units, as: UTF16.self) }
+
+    let hash = path.utf16.reduce(Int32(0)) { hash, unit in (hash << 5) &- hash &+ Int32(unit) }
+    return String(decoding: units.prefix(200), as: UTF16.self) + "-" + String(Int64(hash).magnitude, radix: 36)
   }
 
   /// Resumes a session's conversation in a new process, unless one is already running. A session another process has open is refused.
