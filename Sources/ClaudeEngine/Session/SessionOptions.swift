@@ -8,6 +8,8 @@ public struct SessionOptions: Sendable {
   public var installation: ClaudeInstallation?
   public var model: String?
   public var effort: String?
+  /// What thinking blocks carry. Nil leaves the CLI's default, which sends them with empty text.
+  public var thinkingDisplay: ThinkingDisplay?
   public var permissionMode: PermissionMode?
   /// Session id to resume.
   public var resume: String?
@@ -44,6 +46,15 @@ public struct SessionOptions: Sendable {
   public var environment: [String: String] = [:]
   /// Appended last, for flags this struct does not cover.
   public var extraArguments: [String] = []
+
+  public enum ThinkingDisplay: String, Sendable {
+    /// A prose summary of the thinking.
+    case summarized
+    /// No thinking text, only the signature.
+    case omitted
+    /// One short title per stretch of thinking. The API accepts it only from sessions Anthropic hosts.
+    case highlights
+  }
 
   public enum WorktreeRequest: Sendable, Hashable {
     case automatic
@@ -82,6 +93,7 @@ public struct SessionOptions: Sendable {
     let valued: [(String, String?)] = [
       ("--model", model),
       ("--effort", effort),
+      ("--thinking-display", thinkingDisplay?.rawValue),
       ("--permission-mode", permissionMode?.rawValue),
       ("--resume", resume),
       ("--resume-session-at", resumeSessionAt),

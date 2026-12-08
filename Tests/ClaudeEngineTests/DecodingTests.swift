@@ -147,6 +147,7 @@ struct DecodingTests {
   @Test func argumentsFollowOptions() {
     var options = SessionOptions(workingDirectory: URL(filePath: "/tmp"))
     options.model = "opus"
+    options.thinkingDisplay = .summarized
     options.resume = "abc"
     options.forkSession = true
     options.allowedTools = ["Read", "Bash(ls:*)"]
@@ -158,7 +159,7 @@ struct DecodingTests {
     #expect(Array(withPrompts.prefix(6)) == ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"])
     #expect(withPrompts.contains("--include-partial-messages"))
     #expect(withPrompts.joined(separator: " ").contains("--permission-prompt-tool stdio"))
-    #expect(withPrompts.joined(separator: " ").contains("--model opus --resume abc"))
+    #expect(withPrompts.joined(separator: " ").contains("--model opus --thinking-display summarized --resume abc"))
     #expect(withPrompts.joined(separator: " ").contains("--allowedTools Read,Bash(ls:*)"))
     #expect(withPrompts.joined(separator: " ").contains("--fork-session --add-dir /var/data --mcp-config a.json --mcp-config b.json"))
     #expect(withPrompts.last == "--debug")

@@ -102,7 +102,7 @@ Subsession links, app titles, archived flags and each session's `settings` live 
 
 ## Options
 
-`SessionOptions` covers the CLI flags a host needs: model, effort, permission mode, resume, `resumeSessionAt` (conversation rewind), fork, session id, system prompts, allowed and disallowed tools, added directories, MCP configs, settings, worktrees, partial messages, and user-message replay. `extraArguments` passes anything else.
+`SessionOptions` covers the CLI flags a host needs: model, effort, thinking display, permission mode, resume, `resumeSessionAt` (conversation rewind), fork, session id, system prompts, allowed and disallowed tools, added directories, MCP configs, settings, worktrees, partial messages, and user-message replay. `extraArguments` passes anything else.
 
 `--resume` does not restore MCP configs, added directories, settings or tool lists, so set them on every launch.
 
