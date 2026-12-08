@@ -316,6 +316,15 @@ public struct Transcript: Sendable {
         }
       }
 
+      // Stopping a turn at a permission prompt records the call as a refusal, then adds the interruption line right after it.
+      if parent == nil, EnglishMarkers.isInterruption(user.content.text), messages.count > 1, case .user(let previous) = messages[messages.count - 2].kind {
+        for case .toolResult(let toolUseId, _, true) in previous.content {
+          guard let index = toolCallIndex[toolUseId], toolCalls[index].nonExecution == "user-rejected" else { continue }
+
+          toolCalls[index].nonExecution = "interrupted"
+        }
+      }
+
       for case .toolResult(let toolUseId, let content, let isError) in user.content {
         if let index = toolCallIndex[toolUseId] {
           toolCalls[index].result = content

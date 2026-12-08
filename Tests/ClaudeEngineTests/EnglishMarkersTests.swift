@@ -89,4 +89,18 @@ struct NonExecutionTests {
 
     #expect(cases.map { transcript.toolCall($0.0)?.halt } == cases.map(\.3))
   }
+
+  @Test func stopAtThePromptIsStoppedNotDenied() throws {
+    let rejected = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed."
+    var transcript = Transcript()
+    transcript.apply(try decode(["type": "assistant", "parent_tool_use_id": nil, "message": ["id": "m", "model": "x", "content": [["type": "tool_use", "id": "w", "name": "Write", "input": [:]], ["type": "tool_use", "id": "r", "name": "Read", "input": [:]]]]]))
+    transcript.apply(try decode(["type": "user", "parent_tool_use_id": nil, "message": ["content": [["type": "tool_result", "tool_use_id": "r", "content": .string(rejected), "is_error": true]]], "toolDenialKind": "user-rejected"]))
+    #expect(transcript.toolCall("r")?.halt == .denied)
+
+    transcript.apply(try decode(["type": "user", "parent_tool_use_id": nil, "message": ["content": [["type": "tool_result", "tool_use_id": "w", "content": .string(rejected), "is_error": true]]], "toolDenialKind": "user-rejected"]))
+    transcript.apply(try decode(["type": "user", "parent_tool_use_id": nil, "message": ["content": [["type": "text", "text": "[Request interrupted by user for tool use]"]]]]))
+
+    #expect(transcript.toolCall("w")?.halt == .stopped)
+    #expect(transcript.toolCall("r")?.halt == .denied)
+  }
 }
