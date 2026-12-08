@@ -141,6 +141,8 @@ public struct Turn: Sendable, Identifiable {
   public internal(set) var origin: String?
   /// The report the prompt hands back when a subagent sent it.
   public internal(set) var handback: Handback?
+  /// The permission mode the turn started in: the one the init or last status frame reported, or the one a saved prompt records.
+  public internal(set) var permissionMode: PermissionMode?
   /// Indices into `Transcript.messages`.
   public internal(set) var messageRange: Range<Int>
   /// Main-thread tool calls in order, as ids into `Transcript.toolCalls`.
@@ -187,8 +189,9 @@ extension Duration {
 /// Stream events are skipped; feed them to a renderer directly.
 public struct Transcript: Sendable {
   /// The `system` subtypes and record types that become `TurnItem.Content.notice`: a failed API request the CLI retried, a note such as
-  /// an idle compaction, what a local slash command printed, and a pull request the session opened.
-  public static let noticeTypes: Set = ["api_error", "informational", "local_command", "pr-link"]
+  /// an idle compaction, what a local slash command printed, a pull request the session opened, a switch to another model, the CLI's
+  /// own notifications, and transcript writes a full disk lost.
+  public static let noticeTypes: Set = ["api_error", "informational", "local_command", "pr-link", "model_fallback", "model_consent_fallback", "model_refusal_fallback", "model_refusal_no_fallback", "notification", "session_writes_lost"]
 
   public private(set) var messages: [Message] = []
   public private(set) var turns: [Turn] = []
@@ -197,6 +200,8 @@ public struct Transcript: Sendable {
   /// Agents, background Bash commands, monitors and workflows.
   public internal(set) var tasks: [ClaudeTask] = []
   private var toolCallIndex: [String: Int] = [:]
+  /// The permission mode in force, which the next turn starts in.
+  private var permissionMode: PermissionMode?
   /// The date on the newest dated frame of any thread, which stands in for frames that carry none.
   var latestDate: Date?
   private var turnIsOpen: Bool { turns.last.map { $0.result == nil && !$0.isEnded } ?? false }
@@ -256,12 +261,20 @@ public struct Transcript: Sendable {
     let parent = message.raw["parent_tool_use_id"]?.string
     latestDate = message.timestamp ?? latestDate
 
+    // A saved prompt records the mode it was sent in; a live session reports it at launch and after every change.
+    switch message.kind {
+    case .systemInit(let info): permissionMode = info.permissionMode
+    case .status(let status): permissionMode = status.permissionMode ?? permissionMode
+    case .user where parent == nil: permissionMode = message.raw["permissionMode"]?.string.map(PermissionMode.init(rawValue:)) ?? permissionMode
+    default: break
+    }
+
     if let parent, let index = tasks.firstIndex(where: { $0.id == parent }) {
       tasks[index].messages.append(message)
     } else {
       switch message.kind {
       case .systemInit, .assistant, .user:
-        if !turnIsOpen { turns.append(Turn(id: turns.count, messageRange: messages.count..<messages.count)) }
+        if !turnIsOpen { turns.append(Turn(id: turns.count, permissionMode: permissionMode, messageRange: messages.count..<messages.count)) }
       default:
         break
       }
@@ -371,11 +384,12 @@ public struct Transcript: Sendable {
 
       if subtype == "turn_duration", parent == nil, !turns.isEmpty, let milliseconds = message.raw["durationMs"]?.int { turns[turns.count - 1].loggedDuration = .milliseconds(milliseconds) }
 
-      if Self.noticeTypes.contains(subtype), parent == nil, turnIsOpen { turns[turns.count - 1].items.append(TurnItem(id: "\(itemPrefix)#0", content: .notice(subtype, line: message.raw))) }
+      // A notice between turns, such as one the CLI writes as it exits, stays with the turn before it.
+      if Self.noticeTypes.contains(subtype), parent == nil, !turns.isEmpty { turns[turns.count - 1].items.append(TurnItem(id: "\(itemPrefix)#0", content: .notice(subtype, line: message.raw))) }
 
       applyTaskFrame(subtype, message.raw)
     case .unknown(let type):
-      if Self.noticeTypes.contains(type), parent == nil, turnIsOpen { turns[turns.count - 1].items.append(TurnItem(id: "\(itemPrefix)#0", content: .notice(type, line: message.raw))) }
+      if Self.noticeTypes.contains(type), parent == nil, !turns.isEmpty { turns[turns.count - 1].items.append(TurnItem(id: "\(itemPrefix)#0", content: .notice(type, line: message.raw))) }
     default:
       break
     }

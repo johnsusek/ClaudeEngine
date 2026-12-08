@@ -250,6 +250,44 @@ struct HistoryTests {
     #expect(transcript.turns[0].duration == .seconds(61))
   }
 
+  /// A saved prompt records the permission mode it was sent in, and a notice the CLI writes after a turn ends stays with that turn.
+  @Test func stampsTurnsWithTheirModeAndKeepsLateNotices() throws {
+    let file = FileManager.default.temporaryDirectory.appending(path: "claude-history-\(UUID().uuidString).jsonl")
+    defer { try? FileManager.default.removeItem(at: file) }
+
+    let fallback: JSONValue = ["type": "system", "subtype": "model_fallback", "uuid": "f1", "content": "Switched to Sonnet because Opus is overloaded", "level": "warning"]
+
+    try write([
+      ["type": "user", "uuid": "u1", "turnPosition": ["turnIndex": 1], "permissionMode": "default", "message": ["role": "user", "content": "Plan it"]],
+      assistant("m1", ["type": "text", "text": "Planned."]),
+      ["type": "system", "subtype": "stop_hook_summary", "uuid": "s1"],
+      fallback,
+      ["type": "user", "uuid": "u2", "turnPosition": ["turnIndex": 2], "permissionMode": "auto", "message": ["role": "user", "content": "Build it"]],
+      assistant("m2", ["type": "text", "text": "Built."]),
+      ["type": "user", "uuid": "u3", "turnPosition": ["turnIndex": 3], "message": ["role": "user", "content": "Ship it"]]
+    ], to: file)
+
+    let transcript = try Transcript(contentsOf: file)
+
+    #expect(transcript.turns.map(\.permissionMode) == [.default, .auto, .auto])
+    #expect(transcript.turns[0].items.map(\.content) == [.text("Planned."), .notice("model_fallback", line: fallback)])
+  }
+
+  /// A live session reports its mode at launch and after every change, and the next turn starts in the last one reported.
+  @Test func stampsLiveTurnsWithTheReportedMode() throws {
+    func message(_ frame: JSONValue) throws -> Message { try Message.decode(frame, from: try frame.encoded()) }
+    let initFrame: JSONValue = ["type": "system", "subtype": "init", "session_id": "s", "cwd": "/tmp", "model": "claude-test", "permissionMode": "default", "tools": [], "mcp_servers": [], "slash_commands": [], "output_style": "default", "apiKeySource": "none", "claude_code_version": "2.1.327"]
+    let prompt: JSONValue = ["type": "user", "isReplay": true, "parent_tool_use_id": nil, "message": ["role": "user", "content": "Go"]]
+    let result: JSONValue = ["type": "result", "subtype": "success", "is_error": false, "duration_ms": 10, "duration_api_ms": 10, "num_turns": 1, "session_id": "s"]
+    var transcript = Transcript()
+
+    for frame in [initFrame, prompt, result, ["type": "system", "subtype": "status", "status": nil, "permissionMode": "plan"], prompt] {
+      transcript.apply(try message(frame))
+    }
+
+    #expect(transcript.turns.map(\.permissionMode) == [.default, .plan])
+  }
+
   /// CLI 2.1.219 to 2.1.246 marked a prompt with `origin` and wrote no `turnPosition`.
   @Test func splitsTurnsWithoutTurnPosition() throws {
     let file = FileManager.default.temporaryDirectory.appending(path: "claude-history-\(UUID().uuidString).jsonl")
