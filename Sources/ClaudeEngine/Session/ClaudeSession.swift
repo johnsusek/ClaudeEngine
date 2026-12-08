@@ -61,6 +61,8 @@ public actor ClaudeSession {
   private var commandChanges = 0
   /// Requests given up by timeout or cancellation, whose late replies are expected.
   private var abandoned: Set<String> = []
+  /// Ids of control requests this session answered; `--replay-user-messages` echoes each answer back once.
+  private var answered: Set<String> = []
   private var pending: [String: PendingRequest] = [:]
   /// Handler tasks answering CLI requests, by request id.
   private var hostTasks: [String: Task<Void, Never>] = [:]
@@ -431,7 +433,8 @@ public actor ClaudeSession {
 
   private func resolve(_ response: JSONValue, frame: Data) {
     guard let requestId = response["request_id"]?.string, let entry = pending.removeValue(forKey: requestId) else {
-      guard abandoned.remove(response["request_id"]?.string ?? "") == nil else { return }
+      let unknownId = response["request_id"]?.string ?? ""
+      guard abandoned.remove(unknownId) == nil, answered.remove(unknownId) == nil else { return }
 
       eventSink.yield(.protocolError("control_response for an unknown request", frame: String(decoding: frame, as: UTF8.self)))
       return
@@ -576,10 +579,12 @@ public actor ClaudeSession {
   }
 
   private func reply(to requestId: String, payload: JSONValue) {
+    answered.insert(requestId)
     write(["type": "control_response", "response": ["subtype": "success", "request_id": .string(requestId), "response": payload]])
   }
 
   private func reply(to requestId: String, error: String) {
+    answered.insert(requestId)
     write(["type": "control_response", "response": ["subtype": "error", "request_id": .string(requestId), "error": .string(error)]])
   }
 
