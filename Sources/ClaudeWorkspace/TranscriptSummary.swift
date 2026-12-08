@@ -35,6 +35,8 @@ struct TranscriptSummary: Sendable {
     let customTitle: String?
     let lastPrompt: String?
     let isSidechain: Bool?
+    let turnPosition: JSONValue?
+    let origin: JSONValue?
   }
 
   private static let chunkSize = 65_536
@@ -50,7 +52,11 @@ struct TranscriptSummary: Sendable {
     try handle.seek(toOffset: size > UInt64(chunkSize) ? size - UInt64(chunkSize) : 0)
     let lines = (try handle.readToEnd() ?? Data()).split(separator: UInt8(ascii: "\n")).reversed().compactMap { line in (try? JSONDecoder().decode(TailLine.self, from: Data(line))).map { (data: Data(line), line: $0) } }
     let tail = lines.map(\.line)
-    let replies = lines.lazy.filter { $0.line.type == "assistant" && ($0.line.isSidechain ?? false) == isAgent }.compactMap { try? JSONDecoder().decode(AssistantMessage.self, from: $0.data).message.content }
+    // The closing comes from the last turn only, so a turn stopped before any reply does not show the previous turn's answer.
+    // A prompt opens a turn as `TranscriptHistory` reads it: a line with `turnPosition`, or with `origin` where no line has one.
+    let marksTurns = tail.contains { $0.turnPosition != nil }
+    let lastTurn = isAgent ? lines[...] : lines.prefix { $0.line.type != "user" || $0.line.isSidechain == true || (marksTurns ? $0.line.turnPosition : $0.line.origin) == nil }
+    let replies = lastTurn.lazy.filter { $0.line.type == "assistant" && ($0.line.isSidechain ?? false) == isAgent }.compactMap { try? JSONDecoder().decode(AssistantMessage.self, from: $0.data).message.content }
 
     return TranscriptSummary(
       id: url.deletingPathExtension().lastPathComponent,

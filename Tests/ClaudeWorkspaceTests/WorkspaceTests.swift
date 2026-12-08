@@ -70,6 +70,8 @@ struct WorkspaceTests {
     try writeTranscript("a", folder: "-tmp-repo", lines: [message(cwd: "/tmp/repo"), reply([["type": "text", "text": "Looking."], wrapUp]), reply([["type": "text", "text": "Also renamed a file."]])], age: 10)
     try writeTranscript("b", folder: "-tmp-repo", lines: [message(cwd: "/tmp/repo"), reply([["type": "text", "text": "It is **42**."]]), reply([["type": "text", "text": "Agent notes."]], sidechain: true)], age: 20)
     try writeTranscript("c", folder: "-tmp-repo", lines: [message(cwd: "/tmp/repo")], age: 30)
+    let stoppedPrompt: JSONValue = ["type": "user", "turnPosition": 1, "message": ["role": "user", "content": "Create hunt.txt"]]
+    try writeTranscript("d", folder: "-tmp-repo", lines: [message(cwd: "/tmp/repo"), reply([["type": "text", "text": "Four files."]]), stoppedPrompt], age: 40)
 
     let workspace = try makeWorkspace()
     try await workspace.reload()
@@ -77,6 +79,7 @@ struct WorkspaceTests {
     #expect(workspace.session("a")?.closing == "Fixed the login test.")
     #expect(workspace.session("b")?.closing == "It is **42**.")
     #expect(workspace.session("c")?.closing == nil)
+    #expect(workspace.session("d")?.closing == nil)
   }
 
   @Test func historyLoadsOnceAndCanBeRetried() async throws {

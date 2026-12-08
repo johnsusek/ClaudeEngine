@@ -258,7 +258,9 @@ public final class LiveSession {
     switch event {
     case .message(let message):
       // Both reducers change in one main-actor step, so an observer never sees a block in both or in neither.
-      if case .streamEvent = message.kind {
+      if case .streamEvent(let stream) = message.kind {
+        // The task summary describes the last tool call, so it is out of date once the answer starts.
+        if stream.parentToolUseId == nil, case .contentBlockStart(_, .text) = stream.event { activity = nil }
         applyStreaming(message)
         return
       }
@@ -274,6 +276,8 @@ public final class LiveSession {
       switch message.kind {
       case .taskSummary(let detail):
         activity = detail
+      case .assistant(let assistant) where assistant.parentToolUseId == nil && assistant.message.content.contains(where: { if case .text = $0 { true } else { false } }):
+        activity = nil
       case .status(let status):
         if let mode = status.permissionMode { follow(mode) }
       case .titleChanged(let title):
