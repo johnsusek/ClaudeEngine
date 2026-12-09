@@ -67,7 +67,8 @@ struct TranscriptSummary: Sendable {
       updatedAt: try url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate ?? .distantPast,
       // A long transcript can push its title line out of the tail; the CLI also keeps the title beside the transcript.
       customTitle: tail.first { $0.type == "custom-title" }?.customTitle ?? sidecarTitle(of: url),
-      lastPrompt: isAgent ? head.message?.content : tail.first { $0.type == "last-prompt" }?.lastPrompt,
+      // A process that quit before its first reply wrote no `last-prompt` line, and only the first prompt names the session.
+      lastPrompt: isAgent ? head.message?.content : tail.first { $0.type == "last-prompt" }?.lastPrompt ?? head.message?.content,
       closing: closing(of: replies)
     )
   }
