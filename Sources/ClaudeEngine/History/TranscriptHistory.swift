@@ -99,6 +99,8 @@ extension Transcript {
     guard var fields = line.object, ["user", "assistant"].contains(line["type"]?.string), line["isMeta"]?.bool != true || isHandback, line["isCompactSummary"]?.bool != true else { return nil }
     // Older CLIs kept subagent lines in the main file with nothing linking them to their Agent call.
     if parentToolUseId == nil, line["isSidechain"]?.bool == true { return nil }
+    // A fork's file opens with the Agent call that started it and that call's result, which belong to its parent.
+    if let parentToolUseId, line["message"]?["content"]?.array?.contains(where: { $0["id"]?.string == parentToolUseId || $0["tool_use_id"]?.string == parentToolUseId }) == true { return nil }
 
     let origin = line["origin"]?["kind"]?.string
     let opensTurn = parentToolUseId == nil && line["type"]?.string == "user" && (marksTurns ? line["turnPosition"] != nil : origin != nil)

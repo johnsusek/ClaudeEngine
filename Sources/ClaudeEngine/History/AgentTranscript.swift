@@ -25,9 +25,11 @@ extension Transcript {
 
     // Each nested agent's messages follow the call that started it, as the main transcript applies them.
     var queue = tasks.filter { $0.parentId == toolUseId }
+    var seen: Set = [toolUseId]
 
     while !queue.isEmpty {
       let nested = queue.removeFirst()
+      guard seen.insert(nested.id).inserted else { continue }
 
       for message in nested.messages { transcript.apply(message) }
 

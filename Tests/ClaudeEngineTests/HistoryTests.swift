@@ -94,6 +94,42 @@ struct HistoryTests {
     #expect(throws: EngineError.self) { try TranscriptHistoryReader.read(file, through: "missing") }
   }
 
+  @Test func forkFileLeavesOutTheCallThatStartedIt() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: "claude-history-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let session = root.appending(path: "s1.jsonl")
+    let call: JSONValue = ["type": "tool_use", "id": "fork-1", "name": "Agent", "input": ["description": "Build", "prompt": "Build it", "subagent_type": "fork"]]
+
+    try write([
+      ["type": "user", "uuid": "u1", "turnPosition": ["turnIndex": 1], "turnOrigin": "human", "message": ["role": "user", "content": "Go"]],
+      assistant("m1", call),
+      ["type": "user", "uuid": "u2", "message": ["role": "user", "content": [["type": "tool_result", "tool_use_id": "fork-1", "content": "Fork started"]]]]
+    ], to: session)
+
+    try write([
+      ["type": "fork-context-ref", "agentId": "f1", "parentSessionId": "s1"],
+      assistant("m1", call),
+      ["type": "user", "uuid": "x1", "isSidechain": true, "message": ["role": "user", "content": [["type": "tool_result", "tool_use_id": "fork-1", "content": "Fork started, and that fork is you."]]]],
+      assistant("x2", ["type": "text", "text": "Built."])
+    ], to: root.appending(path: "s1/subagents/agent-f1.jsonl"))
+    try #"{"toolUseId":"fork-1","spawnDepth":1,"finished":true}"#.write(to: root.appending(path: "s1/subagents/agent-f1.meta.json"), atomically: true, encoding: .utf8)
+
+    let transcript = try Transcript(contentsOf: session)
+
+    #expect(transcript.tasks.map(\.id) == ["fork-1"])
+    #expect(transcript.tasks[0].parentId == nil)
+    #expect(transcript.tasks[0].messages.count == 1)
+    #expect(transcript.toolCall("fork-1")?.parentToolUseId == nil)
+    #expect(transcript.agentTranscript("fork-1")?.messages.count == 2)
+  }
+
+  @Test func agentTranscriptEndsWhenATaskIsItsOwnParent() {
+    var transcript = Transcript()
+    transcript.tasks = [ClaudeTask(id: "a", toolUseId: "a", parentId: "a", kind: .agent, description: "", prompt: "Loop")]
+
+    #expect(transcript.agentTranscript("a")?.messages.count == 1)
+  }
+
   @Test func rebuildsTurnsToolCallsAndSubagents() throws {
     let root = FileManager.default.temporaryDirectory.appending(path: "claude-history-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: root) }
