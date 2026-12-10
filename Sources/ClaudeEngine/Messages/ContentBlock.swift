@@ -106,7 +106,7 @@ public enum InputBlock: Sendable, Hashable {
     return type == .pdf ? .document(data, mediaType: mediaType) : .image(data, mediaType: mediaType)
   }
 
-  var json: JSONValue {
+  public var json: JSONValue {
     switch self {
     case .text(let text):
       ["type": "text", "text": .string(text)]

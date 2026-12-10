@@ -31,7 +31,7 @@ public struct Message: Sendable {
   public var sessionId: String? { raw["session_id"]?.string }
   public var uuid: String? { raw["uuid"]?.string }
 
-  init(kind: Kind, raw: JSONValue) {
+  public init(kind: Kind, raw: JSONValue) {
     self.kind = kind
     self.raw = raw
     timestamp = raw["timestamp"]?.string.flatMap { text in
@@ -40,7 +40,7 @@ public struct Message: Sendable {
   }
 
   /// Decodes a frame. Unknown types become `.unknown`; a known type that fails to decode throws.
-  static func decode(_ raw: JSONValue, from data: Data) throws -> Message {
+  public static func decode(_ raw: JSONValue, from data: Data) throws -> Message {
     let decoder = JSONDecoder()
     let type = raw["type"]?.string ?? ""
     let kind: Kind

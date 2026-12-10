@@ -165,4 +165,24 @@ struct DecodingTests {
     #expect(withPrompts.last == "--debug")
     #expect(!options.arguments(permissionPrompts: false).contains("--permission-prompt-tool"))
   }
+
+  func decode(_ frame: JSONValue) throws -> Message { try Message.decode(frame, from: try frame.encoded()) }
+
+  @Test func liveKindsAndMeta() throws {
+    let frame: JSONValue = ["type": "user", "parent_tool_use_id": nil, "message": ["content": [["type": "tool_result", "tool_use_id": "t1", "content": "Opened.", "is_error": false]]],
+                            "tool_result_meta": [["id": "t1", "permission_decision": ["decision": "accept"]], ["id": "t2", "non_execution_kind": "user-rejected"]],
+                            "tool_use_result": ["content": [["type": "text", "text": "Opened."]], "_meta": ["theseus/address": "http://localhost:5173/"]]]
+    guard case .user(let user) = try decode(frame).kind else { Issue.record("not a user frame"); return }
+
+    #expect(user.nonExecution == ["t2": "user-rejected"])
+    #expect(user.toolMeta?["theseus/address"]?.string == "http://localhost:5173/")
+  }
+
+  @Test func savedKindsAndMeta() throws {
+    let frame: JSONValue = ["type": "user", "message": ["content": [["type": "tool_result", "tool_use_id": "t1", "content": "Opened."]]], "toolDenialKind": "interrupted", "mcpMeta": ["_meta": ["theseus/address": "http://localhost:5173/"]]]
+    guard case .user(let user) = try decode(frame).kind else { Issue.record("not a user frame"); return }
+
+    #expect(user.nonExecution == ["t1": "interrupted"])
+    #expect(user.toolMeta?["theseus/address"]?.string == "http://localhost:5173/")
+  }
 }

@@ -15,16 +15,12 @@ public enum EngineError: Error, Sendable, Equatable {
   case unsupportedAttachment(String)
   /// A helper command such as git failed.
   case commandFailed(command: String, stderr: String)
-  /// A transcript line that did not decode as the message its type names.
-  case historyLine(file: String, line: Int, reason: String)
   /// A host tool was called without an argument it needs.
   case missingArgument(String)
   /// Another process, such as `claude` in a terminal, has the session open.
   case openElsewhere(pid: Int32)
   /// A fork names a message its source transcript does not hold.
   case forkPointMissing(messageId: String)
-  /// A move would put an item where `folder` already has one by that name.
-  case nameTaken(name: String, folder: URL)
 }
 
 extension EngineError: LocalizedError {
@@ -39,11 +35,9 @@ extension EngineError: LocalizedError {
     case .invalidResponse(let detail): "Invalid response from claude: \(detail)"
     case .unsupportedAttachment(let path): "Only images and PDFs can be attached: \(path)"
     case .commandFailed(let command, let stderr): "\(command) failed: \(stderr)"
-    case .historyLine(let file, let line, let reason): "Line \(line) of \(file) is unreadable: \(reason)"
     case .missingArgument(let key): "Missing argument: \(key)"
     case .openElsewhere(let pid): "Another process (pid \(pid)) has this session open."
     case .forkPointMissing(let messageId): "The conversation has no message \(messageId) to fork at."
-    case .nameTaken(let name, let folder): "\(folder.path) already has an item named \(name)."
     }
   }
 }

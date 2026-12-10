@@ -59,21 +59,6 @@ extension SessionTests {
   }
 }
 
-extension ClaudeCLITests {
-  @Test func backgroundSessions() async throws {
-    let cli = try makeCLI()
-    let sessions = try await cli.backgroundSessions(includeCompleted: true)
-
-    #expect(sessions.map(\.id) == ["a333eb89", nil])
-    #expect(sessions[0].state == "done")
-    #expect(sessions[1].status == "busy")
-    #expect(try await cli.startBackgroundSession("reply ok") == "a333eb89")
-    await #expect(throws: EngineError.commandFailed(command: "fake_cli.py --bg -- untrusted", stderr: "Workspace not trusted. Run `claude` once and accept the trust prompt, then retry.\n")) {
-      _ = try await cli.startBackgroundSession("untrusted")
-    }
-  }
-}
-
 extension SessionTests {
   func hostReply(_ event: SessionEvent) -> JSONValue? {
     guard case .message(let message) = event, case .system("host_reply") = message.kind else { return nil }
@@ -129,4 +114,3 @@ extension SessionTests {
     await session.close()
   }
 }
-

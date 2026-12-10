@@ -9,9 +9,8 @@ Anthropic's Agent SDK exists for TypeScript and Python only. With the same wire 
 ## Features
 
 - `ClaudeSession` runs one `claude` process per conversation. It sends prompts, changes the model, effort and permission mode mid-session, and passes permission requests, plan approvals and questions to a handler you supply.
-- `Transcript`, `StreamingMessage` and `TaskList` turn the message stream into turns, tool calls, subagent threads and the task list, ready to draw. `Transcript(contentsOf:)` loads a past session from disk.
-- `ClaudeWorkspace` is an `@Observable` app model that lists every session in `~/.claude/projects`, starts and resumes them, and stores titles, subsession links and archived flags the CLI doesn't keep.
-- `ClaudeCLI` and `ClaudeWorktree` cover plugins, marketplaces, MCP config, background sessions and worktrees.
+- `HostServer` runs MCP tools inside your app, so the model can call into it without a separate server process.
+- `Message` decodes every stream-json frame and transcript line into typed content blocks, keeping the raw JSON for anything newer than the library.
 
 [ARCHITECTURE.md](ARCHITECTURE.md) describes the public types and how the library maps onto the CLI's protocol.
 
@@ -25,10 +24,10 @@ Version 0.8.2 was tested with Claude Code 2.1.327. The CLI's control protocol is
 ## Install
 
 ```swift
-.package(url: "https://github.com/johnsusek/ClaudeEngine", exact: "0.8.2")
+.package(url: "https://github.com/johnsusek/ClaudeEngine", exact: "0.10.0")
 ```
 
-Then add `"ClaudeEngine"` to your target's dependencies, and `"ClaudeWorkspace"` for the app model below.
+Then add `"ClaudeEngine"` to your target's dependencies.
 
 ## Quick start
 
