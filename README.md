@@ -2,7 +2,9 @@
 
 <p align="center"><img src="icon.svg" width="120" alt="ClaudeEngine icon"></p>
 
-A Swift SDK for [Claude Code](https://code.claude.com). It runs the `claude` CLI as one long-lived process per conversation and speaks the same stream-json and control protocol as Anthropic's Agent SDK. A Mac app can drive Claude Code with it directly, with no Node or Python sidecar. [Theseus](https://github.com/johnsusek/Theseus) is a macOS app built on it.
+A Swift SDK for [Claude Code](https://code.claude.com). It runs the `claude` CLI as an Actor and speaks the same stream-json and control protocol as Anthropic's Agent SDK. A Mac app can drive Claude Code with it directly, with **no Node or Python** helpers. See [Theseus](https://github.com/johnsusek/Theseus) for a macOS app built on this.
+
+### 📒 [Documentation](https://johnsusek.github.io/ClaudeEngine/documentation/claudeengine/) 
 
 ## Features
 
