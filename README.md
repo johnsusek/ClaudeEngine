@@ -1,10 +1,10 @@
-<img src="icon.svg" width="120" alt="ClaudeEngine icon">
-
 # ClaudeEngine
 
-A Swift library that runs [Claude Code](https://code.claude.com) as one long-lived process and talks to it over stream-json and the control protocol. It has no UI. A host app builds its own screens on top of it; [Theseus](https://github.com/johnsusek/Theseus) is one. It is an independent project, not made or endorsed by Anthropic.
+<img src="icon.svg" width="120" alt="ClaudeEngine icon">
 
-Anthropic's Agent SDK exists for TypeScript and Python only. With the same wire protocol in Swift, a Mac app can drive the `claude` CLI directly without a Node sidecar.
+A Swift SDK for [Claude Code](https://code.claude.com). It runs the `claude` CLI as one long-lived process per conversation and speaks the same stream-json and control protocol as Anthropic's Agent SDK, which ships for Python and TypeScript only. A Mac app can drive Claude Code with it directly, with no Node or Python sidecar. It has no UI; [Theseus](https://github.com/johnsusek/Theseus) is one app built on it.
+
+ClaudeEngine is an independent project, not made or endorsed by Anthropic.
 
 ## Features
 
@@ -12,14 +12,35 @@ Anthropic's Agent SDK exists for TypeScript and Python only. With the same wire 
 - `HostServer` runs MCP tools inside your app, so the model can call into it without a separate server process.
 - `Message` decodes every stream-json frame and transcript line into typed content blocks, keeping the raw JSON for anything newer than the library.
 
-[ARCHITECTURE.md](ARCHITECTURE.md) describes the public types and how the library maps onto the CLI's protocol.
+## Python SDK parity
+
+Compared with Anthropic's Python `claude-agent-sdk` as of December 2026:
+
+| Python SDK | ClaudeEngine |
+|---|---|
+| `ClaudeSDKClient` | `ClaudeSession` |
+| `query()` one-shot call | Not yet; start a `ClaudeSession` and send one prompt |
+| `include_partial_messages` | `includePartialMessages`, on by default |
+| `can_use_tool` | Permission handler passed to `ClaudeSession` |
+| `create_sdk_mcp_server` | `HostServer` and `HostTool` |
+| `hooks` callbacks | Not yet; `hooks()` lists the hooks configured in settings |
+| `interrupt`, `set_model`, `set_permission_mode` | `interrupt`, `setModel`, `setPermissionMode`, plus `setEffort`, `setFastMode`, `setOutputStyle` |
+| `rewind_files`, `enable_file_checkpointing` | `rewindFiles(to:)`, `enableFileCheckpointing` |
+| `get_mcp_status` and MCP runtime control | `mcpStatus`, `setMcpServers`, `setMcpServerEnabled`, `reconnectMcpServer` |
+| `resume`, `fork_session` | `resume`, `resumeSessionAt`, `forkSession` |
+| `system_prompt`, `allowed_tools`, `disallowed_tools`, `add_dirs`, `strict_mcp_config` | Same names on `SessionOptions` |
+| `agents`, `setting_sources`, `plugins`, `output_format`, `max_turns`, `max_budget_usd`, `fallback_model`, `sandbox` | The matching CLI flags through `extraArguments`, or `settings` for sandbox |
+| `session_store` | Not supported |
+| Bundled CLI | Not supported; uses your installed `claude` |
+
+ClaudeEngine also exposes control requests the Python SDK leaves out, such as `contextUsage`, `usage`, `generateTitle`, `stopTask` and `reloadPlugins`. [ARCHITECTURE.md](ARCHITECTURE.md) lists every public type and how it maps onto the CLI's protocol.
 
 ## Requirements
 
 - macOS 14 or later, Swift 6.2
 - Claude Code installed and logged in (`claude` on your login shell's PATH)
 
-Version 0.8.2 was tested with Claude Code 2.1.327. The CLI's control protocol is undocumented and changes between releases, so pin an exact version.
+Tested with Claude Code 2.1.327. The CLI's control protocol is undocumented and changes between releases, so pin an exact version.
 
 ## Install
 
