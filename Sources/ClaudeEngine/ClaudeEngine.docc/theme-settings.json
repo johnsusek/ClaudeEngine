@@ -1,0 +1,14 @@
+{
+  "meta": {
+    "title": "ClaudeEngine"
+  },
+  "theme": {
+    "color": {
+      "link": { "light": "#9A4526", "dark": "#E08A62" },
+      "documentation-intro-fill": { "light": "#F3EEE3", "dark": "#2B2622" },
+      "documentation-intro-figure": { "light": "#2A0F05", "dark": "#F3EEE3" },
+      "documentation-intro-eyebrow": { "light": "#9A4526", "dark": "#E08A62" },
+      "documentation-intro-accent": "#C8643C"
+    }
+  }
+}

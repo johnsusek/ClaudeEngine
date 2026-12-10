@@ -8,7 +8,8 @@ let package = Package(
     .library(name: "ClaudeEngine", targets: ["ClaudeEngine"])
   ],
   dependencies: [
-    .package(url: "https://github.com/swiftlang/swift-subprocess.git", from: "1.0.2")
+    .package(url: "https://github.com/swiftlang/swift-subprocess.git", from: "1.0.2"),
+    .package(url: "https://github.com/swiftlang/swift-docc-plugin.git", from: "1.5.0")
   ],
   targets: [
     .target(name: "ClaudeEngine", dependencies: [.product(name: "Subprocess", package: "swift-subprocess")]),
