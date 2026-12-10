@@ -6,12 +6,6 @@ A Swift SDK for [Claude Code](https://code.claude.com). It runs the `claude` CLI
 
 ### 📒 [Documentation](https://johnsusek.github.io/ClaudeEngine/documentation/claudeengine/) 
 
-## Features
-
-- `ClaudeSession` runs one `claude` process per conversation. It sends prompts, changes the model, effort and permission mode mid-session, and passes permission requests, plan approvals and questions to a handler you supply.
-- `HostServer` runs MCP tools inside your app, so the model can call into it without a separate server process.
-- `Message` decodes every stream-json frame and transcript line into typed content blocks, keeping the raw JSON for anything newer than the library.
-
 ## Requirements
 
 - macOS 14 or later, Swift 6.2
