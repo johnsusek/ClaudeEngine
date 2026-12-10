@@ -35,7 +35,7 @@ Each ``SessionEvent/message(_:)`` carries a ``Message``, whose ``Message/kind`` 
 
 ### Send more prompts
 
-``ClaudeSession/send(_:uuid:)-(String,_)`` queues a prompt. A prompt sent mid-turn runs after the current turn. To attach an image or PDF, send ``InputBlock`` values, reading files with ``InputBlock/file(_:)``.
+``ClaudeSession/send(_:uuid:initiator:)-(String,_,_)`` queues a prompt. A prompt sent mid-turn runs after the current turn. To attach an image or PDF, send ``InputBlock`` values, reading files with ``InputBlock/file(_:)``.
 
 Between prompts, change the session with ``ClaudeSession/setModel(_:)``, ``ClaudeSession/setEffort(_:)`` and ``ClaudeSession/setPermissionMode(_:)``. Stop a turn with ``ClaudeSession/interrupt(cancelQueued:)``.
 

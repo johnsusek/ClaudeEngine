@@ -245,6 +245,8 @@ for line in sys.stdin:
     images = [block for block in content if isinstance(block, dict) and block.get("type") in ("image", "document")]
     if images:
       emit({"type": "system", "subtype": "attachments", "blocks": images})
+    if "initiator" in frame:
+      emit({"type": "system", "subtype": "initiator", "initiator": frame["initiator"]})
     prompt(text)
 
 # Ignores stdin closing, so only a signal ends the process.

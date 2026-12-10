@@ -50,6 +50,21 @@ extension SessionTests {
     await session.close()
   }
 
+  @Test func initiatorGoesOutWithTheMessage() async throws {
+    let session = try makeSession()
+    var events = session.events.makeAsyncIterator()
+    try await session.start()
+    try await session.send("continue", initiator: .quitAutoResume)
+
+    let initiator = await waitFor(&events) { event -> JSONValue? in
+      guard case .message(let message) = event, case .system("initiator") = message.kind else { return nil }
+      return message.raw["initiator"]
+    }
+
+    #expect(initiator == "quit-auto-resume")
+    await session.close()
+  }
+
   @Test func commandsFollowCommandsChanged() async throws {
     let session = try makeSession()
     var events = session.events.makeAsyncIterator()

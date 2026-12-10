@@ -12,8 +12,8 @@
 
 ### Sending
 
-- ``send(_:uuid:)-(String,_)``
-- ``send(_:uuid:)-([InputBlock],_)``
+- ``send(_:uuid:initiator:)-(String,_,_)``
+- ``send(_:uuid:initiator:)-([InputBlock],_,_)``
 - ``interrupt(cancelQueued:)``
 - ``compact(instructions:)``
 

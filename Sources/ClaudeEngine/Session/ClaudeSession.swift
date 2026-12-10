@@ -29,6 +29,23 @@ public enum SessionState: String, Sendable {
   case requiresAction = "requires_action"
 }
 
+/// Who started a turn the user did not type, for ``ClaudeSession/send(_:uuid:initiator:)-([InputBlock],_,_)``. The CLI maps it to the
+/// transcript's `turnOrigin`.
+public enum TurnInitiator: String, Sendable {
+  /// A scheduled task fired. Recorded as `scheduled`.
+  case scheduledTask = "scheduled-task"
+  /// The host resumes a turn that the computer's sleep cut off. Recorded as `auto_continuation`.
+  case sleepAutoResume = "sleep-auto-resume"
+  /// The host resumes a turn that quitting the app cut off. Recorded as `auto_continuation`.
+  case quitAutoResume = "quit-auto-resume"
+  /// The host resumes a turn that a remote restart cut off. Recorded as `auto_continuation`.
+  case remoteRestartAutoResume = "remote-restart-auto-resume"
+  /// A CI watch reports back. Recorded as `auto_continuation`.
+  case ciMonitor = "ci-monitor"
+  /// Another session sent the prompt. Recorded as `peer`.
+  case dispatch
+}
+
 /// How the CLI process ended, carried by ``SessionEvent/exited(_:)`` and ``ClaudeSession/exit``.
 public struct ProcessExit: Sendable, Hashable {
   /// The exit status, or nil when a signal ended the process or it never ran.
@@ -196,19 +213,23 @@ public actor ClaudeSession {
   /// - Parameters:
   ///   - blocks: The message content: text, images and PDFs.
   ///   - uuid: The message's id. The CLI's echo of the message, with ``SessionOptions/replayUserMessages``, carries the same uuid.
+  ///   - initiator: Who started the turn when it was not the user. The transcript records it as the turn's `turnOrigin`.
   /// - Returns: The message's uuid, for ``rewindFiles(to:dryRun:)`` and ``SessionOptions/resumeSessionAt``.
   /// - Throws: ``EngineError/notRunning`` before ``start()`` or after the process exits.
   @discardableResult
-  public func send(_ blocks: [InputBlock], uuid: String = UUID().uuidString.lowercased()) throws -> String {
+  public func send(_ blocks: [InputBlock], uuid: String = UUID().uuidString.lowercased(), initiator: TurnInitiator? = nil) throws -> String {
     guard let transport else { throw EngineError.notRunning }
-    try transport.send(["type": "user", "uuid": .string(uuid), "parent_tool_use_id": nil, "message": ["role": "user", "content": .array(blocks.map(\.json))]])
+
+    var frame: [String: JSONValue] = ["type": "user", "uuid": .string(uuid), "parent_tool_use_id": nil, "message": ["role": "user", "content": .array(blocks.map(\.json))]]
+    if let initiator { frame["initiator"] = .string(initiator.rawValue) }
+    try transport.send(.object(frame))
     return uuid
   }
 
-  /// Queues a text message. See ``send(_:uuid:)-([InputBlock],_)``.
+  /// Queues a text message. See ``send(_:uuid:initiator:)-([InputBlock],_,_)``.
   @discardableResult
-  public func send(_ text: String, uuid: String = UUID().uuidString.lowercased()) throws -> String {
-    try send([.text(text)], uuid: uuid)
+  public func send(_ text: String, uuid: String = UUID().uuidString.lowercased(), initiator: TurnInitiator? = nil) throws -> String {
+    try send([.text(text)], uuid: uuid, initiator: initiator)
   }
 
   /// Stops the running turn.
@@ -387,7 +408,7 @@ public actor ClaudeSession {
   /// Restores files changed by Edit and Write since a user message. Needs ``SessionOptions/enableFileCheckpointing``.
   ///
   /// - Parameters:
-  ///   - userMessageId: A uuid ``send(_:uuid:)-([InputBlock],_)`` returned.
+  ///   - userMessageId: A uuid ``send(_:uuid:initiator:)-([InputBlock],_,_)`` returned.
   ///   - dryRun: Reports the changes without making them.
   @discardableResult
   public func rewindFiles(to userMessageId: String, dryRun: Bool = false) async throws -> RewindResult {

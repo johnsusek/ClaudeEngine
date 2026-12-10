@@ -23,6 +23,7 @@ ClaudeEngine runs the `claude` CLI as one long-lived process per conversation an
 - ``SessionOptions``
 - ``SessionEvent``
 - ``SessionState``
+- ``TurnInitiator``
 - ``ProcessExit``
 
 ### Permissions
