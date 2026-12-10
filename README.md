@@ -80,91 +80,145 @@ print(info.commands.map(\.name))
 try await session.send("Summarize the README in this folder.")
 ```
 
-## Protocol
+## API
 
-ClaudeEngine launches `claude -p` with `--input-format stream-json --output-format stream-json` and keeps the process for the life of the session. Wire names come from `@anthropic-ai/claude-agent-sdk` 0.3.329, and frames a newer CLI adds come through as `unknown`.
+Each `ClaudeSession` owns one `claude -p --input-format stream-json --output-format stream-json` process. Wire names come from `@anthropic-ai/claude-agent-sdk` 0.3.329; frames a newer CLI adds arrive as `unknown`.
 
-`start()` launches the process and runs the `initialize` handshake. The reply lists slash commands, models, agents, output styles and the account before any turn runs. One session owns one process. To continue after it exits, create a new session with `options.resume` set to the session id.
+### Types
 
-The CLI saves each session as `<session id>.jsonl` under `~/.claude/projects`, one frame per line. `Message.decode(_:from:)` reads those lines with the same types a live session emits.
+| Type | Kind | Purpose |
+|---|---|---|
+| `ClaudeSession` | actor | One CLI process: send prompts, control requests, event stream |
+| `SessionOptions` | struct | Launch flags for the process |
+| `SessionEvent` | enum | Everything `session.events` yields |
+| `SessionState` | enum | `idle`, `running`, `requiresAction` |
+| `ProcessExit` | struct | Exit code, signal, failure and last stderr |
+| `Message` | struct | One decoded stream-json frame or transcript line, plus its `raw` JSON |
+| `ContentBlock` | enum | `text`, `thinking`, `redactedThinking`, `toolUse`, `toolResult`, `image`, `document`, `unknown` |
+| `StreamEvent` | struct | Partial-message event: `messageStart`, `contentBlockStart`, `contentBlockDelta`, `contentBlockStop`, `messageDelta`, `messageStop` |
+| `InputBlock` | enum | Prompt content: `text`, `image`, `document`; `InputBlock.file(_:)` reads one from disk |
+| `JSONValue` | enum | Typed JSON with literal syntax and `string`, `int`, `bool`, `array`, `object` accessors |
+| `PermissionHandler` | typealias | `(PermissionRequest) async -> PermissionDecision` |
+| `PermissionRequest` | struct | Tool name, input, suggestions; `plan`, `workflow`, `questions`, `fileChange()` |
+| `PermissionDecision` | enum | `allow`, `deny`, `approvePlan`, `rejectPlan`, `answer` |
+| `PermissionMode` | struct | `default`, `acceptEdits`, `plan`, `auto`, `dontAsk`, `bypassPermissions` |
+| `PermissionUpdate` | enum | Rule, mode and directory changes to save with an allow |
+| `ElicitationHandler` | typealias | `(ElicitationRequest) async -> ElicitationResponse` |
+| `ElicitationResponse` | enum | `accept(content:)`, `decline`, `cancel` |
+| `HostServer` | struct | In-process MCP server: name, instructions, tools |
+| `HostTool` | struct | Name, description, input schema, `asksPermission`, `check`, handler |
+| `HostToolCall` | struct | `arguments`, `toolUseId`, `wasAllowed`, `string(_:)` |
+| `HostToolResult` | struct | Text, images and `meta`; a string literal makes one |
+| `InitializeInfo` | struct | `start()` reply: commands, agents, models, account, output styles |
+| `ClaudeInstallation` | struct | The `claude` binary and PATH; `locate()` reads the login shell |
+| `EngineError` | enum | Every error the library throws |
+| `runCommand` | func | Runs a short-lived command and returns stdout |
 
-## Sessions
+### ClaudeSession
 
-`ClaudeSession` is an actor. It exposes one `AsyncStream<SessionEvent>`:
+| Method | Returns | Purpose |
+|---|---|---|
+| `init(options:permissionHandler:elicitationHandler:hostServers:)` | | |
+| `start()` | `InitializeInfo` | Launch and run the `initialize` handshake |
+| `send(_:)` | `String` | Queue a prompt (text or `[InputBlock]`); returns its uuid |
+| `interrupt(cancelQueued:)` | `InterruptReceipt` | Stop the turn |
+| `compact(instructions:)` | `String` | Send `/compact` |
+| `close(timeout:)` | | Close stdin, then terminate after the timeout |
+| `setModel`, `setEffort`, `setPermissionMode`, `setMaxThinkingTokens`, `setFastMode`, `setOutputStyle` | | Mid-session changes |
+| `applySettings(_:)` | | Session-only settings |
+| `updateSettings(_:in:)` | | Write to a settings file |
+| `setPromptSuggestionsPaused(_:)` | | |
+| `settings()` | `JSONValue` | Merged settings |
+| `appliedSettings()` | `AppliedSettings` | Model and effort the next request uses |
+| `contextUsage(summary:)` | `ContextUsage` | Context window by category |
+| `usage()` | `PlanUsage` | Session totals and plan limits |
+| `permissionRules()` | `PermissionRules` | Rules and workspace directories |
+| `hooks()` | `HooksListing` | Configured hooks and the event catalog |
+| `mcpStatus()` | `[McpServerStatus]` | |
+| `setMcpServers(_:)` | `McpSetServersResult` | Replace dynamic MCP servers |
+| `setMcpServerEnabled(_:enabled:)`, `reconnectMcpServer(_:)` | | |
+| `reloadPlugins()` | `PluginReload` | |
+| `rewindFiles(to:dryRun:)` | `RewindResult` | Needs `enableFileCheckpointing` |
+| `stopTask(_:)` | | Stop a background task |
+| `taskOutput(_:)` | `TaskOutput` | |
+| `generateTitle(for:)` | `String?` | |
+| `rename(_:to:)` | | |
+| `request(_:_:timeout:)` | `JSONValue` | Any other control request |
+| `events` | `AsyncStream<SessionEvent>` | |
+| `pendingPermissions` | `[PermissionRequest]` | Prompts still unanswered |
 
-| Event | Meaning |
+### SessionEvent
+
+| Case | Meaning |
 |---|---|
-| `.message(Message)` | A stream-json frame: `systemInit`, `assistant`, `user`, `result`, `streamEvent`, another `system` subtype, or `unknown`. `message.raw` always holds the full JSON. |
-| `.stateChanged(SessionState)` | `idle`, `running` or `requiresAction` |
-| `.requestWithdrawn(requestId:)` | The CLI cancelled a permission or elicitation request. Your handler's task is cancelled. |
-| `.unhandledControlRequest(JSONValue)` | A request the engine cannot serve |
-| `.protocolError(String, frame:)` | A frame that failed to parse or decode |
-| `.stderr(String)` | One line of CLI stderr |
-| `.exited(ProcessExit)` | Always the last event |
+| `message(Message)` | A stream-json frame |
+| `stateChanged(SessionState)` | Idle, running or waiting on a handler |
+| `requestWithdrawn(requestId:)` | The CLI cancelled a request; its handler's task is cancelled |
+| `unhandledControlRequest(JSONValue)` | A request the engine answered with an error |
+| `protocolError(String, frame:)` | A frame that failed to parse |
+| `stderr(String)` | One CLI stderr line |
+| `exited(ProcessExit)` | Always last |
 
-Methods, all `async throws` unless noted:
+### Message.Kind
 
-- Messages: `send(_:)` (sync, returns the message uuid), `interrupt(cancelQueued:)`, `compact(instructions:)` (sync)
-- Mid-session changes: `setModel`, `setPermissionMode`, `setMaxThinkingTokens`, `setEffort`, `setFastMode`, `setOutputStyle`, `applySettings`
-- Reads: `contextUsage(summary:)`, `usage()` (session totals and plan limits), `settings()`, `appliedSettings()` (the model and effort the next request will use), `permissionRules()`, `hooks()`, `mcpStatus()`
-- MCP and plugins: `setMcpServerEnabled`, `reconnectMcpServer`, `setMcpServers`, `reloadPlugins()`
-- Files and tasks: `rewindFiles(to:dryRun:)`, `stopTask`, `taskOutput`, `updateSettings(_:in:)`
-- Anything else: `request(subtype, fields)` sends a raw control request and returns the reply payload
-- `close()` closes stdin and waits for the process to exit, terminating it after a timeout
+| Case | Frame |
+|---|---|
+| `systemInit(SystemInit)` | `system/init` |
+| `status(SystemStatus)` | `system/status` |
+| `taskSummary(String?)` | `system/task_summary` |
+| `titleChanged(String)` | `system/session_title_changed` |
+| `promptSuggestion(String)` | `prompt_suggestion` |
+| `system(subtype:)` | Any other `system` frame |
+| `assistant(AssistantMessage)` | `assistant` |
+| `user(UserMessage)` | `user` |
+| `result(ResultMessage)` | `result` |
+| `streamEvent(StreamEvent)` | `stream_event` |
+| `unknown(type:)` | Anything else |
 
-## Permissions and questions
+`Message.decode(_:from:)` also reads the CLI's `~/.claude/projects/<project>/<session id>.jsonl` transcripts.
 
-Pass a `PermissionHandler` to have the CLI ask before tools outside your allow rules run. Without a handler the CLI never asks, and those tools are denied.
+### SessionOptions
 
-```swift
-let session = ClaudeSession(options: options) { request in
-  if let plan = request.plan { return await askAboutPlan(plan.text) ? .approvePlan(continuingIn: .acceptEdits) : .rejectPlan(feedback: "Add tests first") }
+| Property | CLI flag |
+|---|---|
+| `workingDirectory` | process cwd |
+| `installation` | binary and PATH; defaults to `ClaudeInstallation.locate()` |
+| `model`, `effort`, `permissionMode` | `--model`, `--effort`, `--permission-mode` |
+| `thinkingDisplay` | `--thinking-display` |
+| `resume`, `resumeSessionAt`, `forkSession`, `sessionId` | `--resume`, `--resume-session-at`, `--fork-session`, `--session-id` |
+| `worktree` | `--worktree` |
+| `systemPrompt`, `appendSystemPrompt` | `--system-prompt`, `--append-system-prompt` |
+| `allowedTools`, `disallowedTools` | `--allowedTools`, `--disallowedTools` |
+| `additionalDirectories` | `--add-dir` |
+| `mcpConfigs`, `strictMcpConfig` | `--mcp-config`, `--strict-mcp-config` |
+| `settings` | `--settings` |
+| `includePartialMessages` | `--include-partial-messages`, on by default |
+| `replayUserMessages` | `--replay-user-messages` |
+| `enableFileCheckpointing`, `enableTaskTools` | `CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING`, `CLAUDE_CODE_ENABLE_TODO_TOOLS` |
+| `promptSuggestions`, `agentProgressSummaries` | `initialize` request fields |
+| `environment` | extra environment variables |
+| `extraArguments` | any other flag |
 
-  if let change = try? request.fileChange() { showDiff(change.original, change.proposed) }
-
-  return .allow(updatedPermissions: request.suggestions)
-}
-```
-
-`PermissionRequest` has the tool name, its input and the rules the CLI suggests saving. ExitPlanMode requests also fill `plan`, Workflow requests fill `workflow`, and for Write and Edit `fileChange()` reads the file from disk and returns the before and after text. `session.pendingPermissions` lists prompts that are still unanswered, for needs-input alerts.
-
-An `ElicitationHandler` answers MCP servers that ask the user for input, either a form described by a JSON schema or a URL to open. With no handler set, the engine declines every elicitation.
-
-## Host tools
-
-A `HostServer` is an MCP server the host app runs in-process. Pass it in `ClaudeSession(hostServers:)`; the engine declares it in `initialize` and answers the CLI's `mcp_message` requests for it, and the model sees each `HostTool` as `mcp__<server>__<tool>`. Tools are marked always-loaded, and those without `asksPermission` join `--allowedTools`, so they run without a permission prompt. A tool that asks can have a `check`, which denies a request with bad input before the permission handler sees it. `HostToolCall.wasAllowed` tells a handler whether the permission handler allowed that very call, which is false when the CLI ran it without asking, through its mode, a rule or auto mode's classifier.
+### Host tools
 
 ```swift
 let server = HostServer(name: "app", tools: [
   HostTool(name: "show_file", description: "Shows a file to the user.", inputSchema: ["type": "object", "properties": ["path": ["type": "string"]]]) { call in
     try open(call.string("path"))
     return "Shown."
-  },
-  HostTool(name: "screenshot", description: "Returns a picture of the window.") { _ in
-    HostToolResult("The window at 1x.", images: [HostToolImage(data: try capturePNG(), mimeType: "image/png")])
   }
 ])
+let session = ClaudeSession(options: options, hostServers: [server])
 ```
 
-A handler returns a `HostToolResult`: text, then any images. A string literal makes a text-only result, and a result with images and empty text sends only the images. A thrown error reaches the model as a failed call whose text is the error's `localizedDescription`.
+The model sees each tool as `mcp__<server>__<tool>`. Tools without `asksPermission` join `--allowedTools`. A thrown error reaches the model as a failed call.
 
-In the transcript, the CLI turns each image into an `image` block with a base64 source, saves a copy under the session's `tool-results` folder and adds a text block `[Image: source: <path>]` after it, so `ContentBlock.toolResult` holds text, `.image(.base64(...))` and that path line. A failed call's content is written as a plain string with `is_error` set.
+### Behavior
 
-## Options
-
-`SessionOptions` covers the CLI flags a host needs: model, effort, thinking display, permission mode, resume, `resumeSessionAt` (conversation rewind), fork, session id, system prompts, allowed and disallowed tools, added directories, MCP configs, settings, worktrees, partial messages, and user-message replay. `extraArguments` passes anything else.
-
-`--resume` does not restore MCP configs, added directories, settings or tool lists, so set them on every launch.
-
-`enableFileCheckpointing` backs up files before Edit and Write change them, which `rewindFiles` needs. Changes made through Bash are not tracked.
-
-By default the engine finds `claude` on the login shell's PATH and passes that PATH to the process, because apps launched from Finder start with a minimal PATH. Set `options.installation` to use a specific binary.
-
-`runCommand(_:_:in:environment:input:)` runs a short-lived command such as `git` or a `claude` subcommand and returns its stdout. A non-zero exit throws `EngineError.commandFailed` with the command's stderr.
-
-## Not covered
-
-Remote Control, `--cloud` and `--teleport` are interactive-only in Claude Code 2.1.327 and do not work over stream-json. Terminal-only commands such as `/login`, `/config` and `/permissions` do not run in `-p` mode, so the host app draws those screens from the reads above.
+- Without a permission handler the CLI never asks, so tools outside your allow rules are denied. Without an elicitation handler every elicitation is declined.
+- `--resume` does not restore MCP configs, added directories, settings or tool lists; set them on every launch.
+- File checkpointing does not track changes made through Bash.
+- Remote Control, `--cloud`, `--teleport` and terminal-only commands such as `/login` and `/config` do not work over stream-json.
 
 ## Tests
 
