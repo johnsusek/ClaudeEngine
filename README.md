@@ -174,7 +174,7 @@ The suite runs a fake CLI (`Tests/ClaudeEngineTests/Fixtures/fake_claude.py`) an
 swift test
 ```
 
-The default suite needs no network. Live tests run real turns with your login and use a small amount of quota:
+Live tests run real turns with your login and use a small amount of quota:
 
 ```bash
 CLAUDE_ENGINE_LIVE=1 swift test --filter LiveTests
