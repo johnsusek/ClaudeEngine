@@ -1,14 +1,17 @@
 import Foundation
 import Subprocess
 
+/// Everything ``ClaudeSession/events`` yields, in the order the CLI produced it.
 public enum SessionEvent: Sendable {
+  /// A decoded stream-json frame: assistant and user turns, partial output, results and system notices.
   case message(Message)
+  /// One line the CLI wrote to stderr.
   case stderr(String)
   /// The CLI withdrew a permission, elicitation or host tool request; the handler's task was cancelled.
   case requestWithdrawn(requestId: String)
   /// A control request the engine cannot serve. It was answered with an error.
   case unhandledControlRequest(JSONValue)
-  /// A frame that failed to parse or decode. Decodable-but-unmodeled frames still arrive as `.message`.
+  /// A frame that failed to parse or decode. Decodable-but-unmodeled frames still arrive as ``message(_:)``.
   case protocolError(String, frame: String)
   /// The CLI went idle, started running, or is waiting on the host (a permission prompt).
   case stateChanged(SessionState)
@@ -16,29 +19,49 @@ public enum SessionEvent: Sendable {
   case exited(ProcessExit)
 }
 
+/// What the CLI is doing, from its `session_state_changed` frames.
 public enum SessionState: String, Sendable {
-  case idle, running
+  /// Waiting for a prompt.
+  case idle
+  /// Running a turn.
+  case running
+  /// Waiting on the host, such as a permission or elicitation handler.
   case requiresAction = "requires_action"
 }
 
+/// How the CLI process ended, carried by ``SessionEvent/exited(_:)`` and ``ClaudeSession/exit``.
 public struct ProcessExit: Sendable, Hashable {
+  /// The exit status, or nil when a signal ended the process or it never ran.
   public let code: Int32?
+  /// The signal that ended the process.
   public let signal: Int32?
   /// Set when the process failed to run or was torn down rather than exiting on its own.
   public let failure: String?
+  /// The last lines the CLI wrote to stderr.
   public let stderr: String
 }
 
 /// One persistent `claude` process speaking stream-json and the control protocol.
+///
+/// Create a session with ``SessionOptions``, read ``events`` from a task, call ``start()``, then send prompts.
+/// A session runs one process; after ``SessionEvent/exited(_:)``, create a new session with
+/// ``SessionOptions/resume`` to continue the conversation.
+///
+/// @Snippet(path: "QuickStart")
 public actor ClaudeSession {
+  /// Every event the session produces. ``SessionEvent/exited(_:)`` is always last, and the stream finishes after it.
   public nonisolated let events: AsyncStream<SessionEvent>
+  /// The options the process launched with.
   public nonisolated let options: SessionOptions
+  /// The `initialize` reply, set once ``start()`` returns.
   public private(set) var initializeInfo: InitializeInfo?
   /// Slash commands and skills, kept current from `system/commands_changed`.
   public private(set) var commands: [SlashCommand] = []
   /// Arrives with the first turn, not at launch.
   public private(set) var systemInit: SystemInit?
+  /// How the process ended; nil while it runs.
   public private(set) var exit: ProcessExit?
+  /// The CLI's last reported state.
   public private(set) var state = SessionState.idle
   /// Permission prompts the handler has not answered yet, oldest first.
   public var pendingPermissions: [PermissionRequest] { permissionOrder.compactMap { pendingPermissionRequests[$0] } }
@@ -78,9 +101,14 @@ public actor ClaudeSession {
   private var stderrTail: [String] = []
   private var requestCounter = 0
 
-  /// Without a permission handler the CLI never asks; tools outside the allow rules are denied.
-  /// Without an elicitation handler, MCP servers' questions are declined.
-  /// `hostServers` are MCP servers this process serves to the CLI itself.
+  /// Creates a session. The process does not launch until ``start()``.
+  ///
+  /// - Parameters:
+  ///   - options: Launch flags for the process.
+  ///   - permissionHandler: Answers the CLI's permission prompts. Without one the CLI never asks,
+  ///     and tools outside the allow rules are denied.
+  ///   - elicitationHandler: Answers MCP servers' questions. Without one every elicitation is declined.
+  ///   - hostServers: MCP servers this process serves to the CLI itself.
   public init(options: SessionOptions, permissionHandler: PermissionHandler? = nil, elicitationHandler: ElicitationHandler? = nil, hostServers: [HostServer] = []) {
     (events, eventSink) = AsyncStream.makeStream(of: SessionEvent.self)
     self.options = options
@@ -98,8 +126,13 @@ public actor ClaudeSession {
     eventSink.finish()
   }
 
-  /// Launches the CLI and runs the `initialize` handshake. A session runs one process;
-  /// after it exits, create a new session (with `resume`) to continue.
+  /// Launches the CLI and runs the `initialize` handshake.
+  ///
+  /// A session runs one process; after it exits, create a new session with ``SessionOptions/resume`` to continue.
+  ///
+  /// - Returns: The slash commands, agents, models and account this CLI offers.
+  /// - Throws: ``EngineError/alreadyStarted`` on a second call, ``EngineError/executableNotFound(searchPath:)``
+  ///   when no installation was given and none is on the login shell's PATH, or the handshake's error.
   @discardableResult
   public func start() async throws -> InitializeInfo {
     guard !started else { throw EngineError.alreadyStarted }
@@ -158,8 +191,13 @@ public actor ClaudeSession {
     return launch.arguments(permissionPrompts: permissionHandler != nil)
   }
 
-  /// Queues a user message and returns its uuid. Messages sent mid-turn run after it.
-  /// The CLI's echo of the message, with `replayUserMessages`, carries the same uuid.
+  /// Queues a user message. Messages sent mid-turn run after the current turn.
+  ///
+  /// - Parameters:
+  ///   - blocks: The message content: text, images and PDFs.
+  ///   - uuid: The message's id. The CLI's echo of the message, with ``SessionOptions/replayUserMessages``, carries the same uuid.
+  /// - Returns: The message's uuid, for ``rewindFiles(to:dryRun:)`` and ``SessionOptions/resumeSessionAt``.
+  /// - Throws: ``EngineError/notRunning`` before ``start()`` or after the process exits.
   @discardableResult
   public func send(_ blocks: [InputBlock], uuid: String = UUID().uuidString.lowercased()) throws -> String {
     guard let transport else { throw EngineError.notRunning }
@@ -167,57 +205,77 @@ public actor ClaudeSession {
     return uuid
   }
 
+  /// Queues a text message. See ``send(_:uuid:)-([InputBlock],_)``.
   @discardableResult
   public func send(_ text: String, uuid: String = UUID().uuidString.lowercased()) throws -> String {
     try send([.text(text)], uuid: uuid)
   }
 
-  /// Stops the running turn. `cancelQueued` also drops queued messages.
+  /// Stops the running turn.
+  ///
+  /// - Parameter cancelQueued: Also drops messages queued behind the turn.
+  /// - Returns: Which queued messages will still run and which were cancelled.
   @discardableResult
   public func interrupt(cancelQueued: Bool = false) async throws -> InterruptReceipt {
     let fields: [String: JSONValue] = cancelQueued ? ["cancel_queued": true] : [:]
     return try decode(InterruptReceipt.self, from: try await request("interrupt", fields), subtype: "interrupt")
   }
 
-  /// Nil returns to the session's default model.
+  /// Switches the model for later requests.
+  ///
+  /// - Parameter model: An alias such as `opus` or a model id. Nil returns to the session's default model.
   public func setModel(_ model: String?) async throws {
     try await request("set_model", ["model": model.map(JSONValue.string) ?? .null])
   }
 
+  /// Switches the permission mode. The CLI confirms with a ``Message/Kind/status(_:)`` frame.
   public func setPermissionMode(_ mode: PermissionMode) async throws {
     try await request("set_permission_mode", ["mode": .string(mode.rawValue)])
   }
 
-  /// Nil returns to the session's default budget.
+  /// Caps thinking tokens per request.
+  ///
+  /// - Parameter tokens: The budget. Nil returns to the session's default budget.
   public func setMaxThinkingTokens(_ tokens: Int?) async throws {
     try await request("set_max_thinking_tokens", ["max_thinking_tokens": tokens.map { JSONValue.number(Double($0)) } ?? .null])
   }
 
-  /// `summary` skips the per-category token-count API calls.
+  /// How full the context window is, by category.
+  ///
+  /// - Parameter summary: Skips the per-category token-count API calls.
   public func contextUsage(summary: Bool = false) async throws -> ContextUsage {
     try decode(ContextUsage.self, from: try await request("get_context_usage", ["detail": summary ? "summary" : "full"]), subtype: "get_context_usage")
   }
 
-  /// Overlays settings for this session only, such as `fastMode`, `outputStyle` or `effortLevel`.
+  /// Overlays settings for this session only, without writing a settings file.
+  ///
+  /// - Parameter settings: Settings keys and values, such as `fastMode`, `outputStyle` or `effortLevel`.
   public func applySettings(_ settings: [String: JSONValue]) async throws {
     try await request("apply_flag_settings", ["settings": .object(settings)])
   }
 
-  /// Stops (true) or resumes (false) prompt suggestions while no prompt is on screen. A new process starts unpaused.
+  /// Pauses prompt suggestions while no prompt is on screen. A new process starts unpaused.
+  ///
+  /// - Parameter paused: True stops suggestions; false resumes them.
   public func setPromptSuggestionsPaused(_ paused: Bool) async throws {
     _ = try await request("set_prompt_suggestions_paused", ["paused": .bool(paused)])
   }
 
+  /// Turns fast mode on or off. A stream-json session starts with it off.
   public func setFastMode(_ enabled: Bool) async throws {
     try await applySettings(["fastMode": .bool(enabled)])
   }
 
-  /// One of `InitializeInfo.availableOutputStyles`.
+  /// Switches the output style.
+  ///
+  /// - Parameter style: One of ``InitializeInfo/availableOutputStyles``.
   public func setOutputStyle(_ style: String) async throws {
     try await applySettings(["outputStyle": .string(style)])
   }
 
-  /// low, medium, high, xhigh or max.
+  /// Switches the reasoning effort.
+  ///
+  /// - Parameter level: `low`, `medium`, `high`, `xhigh` or `max`, as the model's ``InitializeInfo/Model/supportedEffortLevels`` allow.
   public func setEffort(_ level: String) async throws {
     try await applySettings(["effortLevel": .string(level)])
   }
@@ -233,33 +291,46 @@ public actor ClaudeSession {
     return try decode(AppliedSettings.self, from: payload["applied"] ?? [:], subtype: "get_settings")
   }
 
-  /// Asks a small model for a short title for `description`, such as the first prompt. Nil when the model gave none.
-  /// The CLI saves nothing; `rename` does.
+  /// Asks a small model for a short session title. The CLI saves nothing; ``rename(_:to:)`` does.
+  ///
+  /// - Parameter description: What to title, such as the first prompt.
+  /// - Returns: The title, or nil when the model gave none.
   public func generateTitle(for description: String) async throws -> String? {
     try await request("generate_session_title", ["description": .string(description), "persist": false])["title"]?.string
   }
 
-  /// Saves the session's name to its transcript as `custom-title`. The CLI echoes it as `system/session_title_changed`.
+  /// Saves the session's name to its transcript as `custom-title`. The CLI echoes it as ``Message/Kind/titleChanged(_:)``.
+  ///
+  /// - Parameters:
+  ///   - sessionId: The session to rename.
+  ///   - title: The new name.
   public func rename(_ sessionId: String, to title: String) async throws {
     try await request("rename_session", ["title": .string(title), "source": "host", "session_id": .string(sessionId)])
   }
 
   /// Summarizes the conversation to free context. Progress arrives as `system/compact_boundary`.
+  ///
+  /// - Parameter instructions: What the summary should keep.
+  /// - Returns: The uuid of the `/compact` message.
   @discardableResult
   public func compact(instructions: String? = nil) throws -> String {
     try send(["/compact", instructions].compactMap { $0 }.joined(separator: " "))
   }
 
+  /// Turns an MCP server on or off for this session.
   public func setMcpServerEnabled(_ name: String, enabled: Bool) async throws {
     try await request("mcp_toggle", ["serverName": .string(name), "enabled": .bool(enabled)])
   }
 
+  /// Reconnects an MCP server, such as one that failed or needs auth.
   public func reconnectMcpServer(_ name: String) async throws {
     try await request("mcp_reconnect", ["serverName": .string(name)])
   }
 
-  /// Replaces the servers added through this call (not those from config files) with `servers`,
-  /// each an MCP server config such as `["type": "stdio", "command": "npx", "args": [...]]`.
+  /// Replaces the servers added through this call, leaving those from config files alone.
+  ///
+  /// - Parameter servers: MCP server configs by name, each such as `["type": "stdio", "command": "npx", "args": [...]]`.
+  /// - Returns: The servers added and removed, and errors by server name.
   public func setMcpServers(_ servers: [String: JSONValue]) async throws -> McpSetServersResult {
     try decode(McpSetServersResult.self, from: try await request("mcp_set_servers", ["servers": .object(servers)]), subtype: "mcp_set_servers")
   }
@@ -286,7 +357,11 @@ public actor ClaudeSession {
     try decode(HooksListing.self, from: try await request("get_hooks_listing"), subtype: "get_hooks_listing")
   }
 
-  /// Merges `settings` into a settings file, as the CLI's own settings writes do.
+  /// Merges settings into a settings file, as the CLI's own settings writes do.
+  ///
+  /// - Parameters:
+  ///   - settings: Keys and values to merge.
+  ///   - file: The file to write.
   public func updateSettings(_ settings: [String: JSONValue], in file: SettingsFile) async throws {
     try await request("update_settings", ["source": .string(file.rawValue), "settings": .object(settings)])
   }
@@ -309,19 +384,31 @@ public actor ClaudeSession {
     return usage
   }
 
-  /// Restores files changed by Edit and Write since `userMessageId` (a uuid `send` returned).
-  /// Needs `enableFileCheckpointing`. `dryRun` reports the changes without making them.
+  /// Restores files changed by Edit and Write since a user message. Needs ``SessionOptions/enableFileCheckpointing``.
+  ///
+  /// - Parameters:
+  ///   - userMessageId: A uuid ``send(_:uuid:)-([InputBlock],_)`` returned.
+  ///   - dryRun: Reports the changes without making them.
   @discardableResult
   public func rewindFiles(to userMessageId: String, dryRun: Bool = false) async throws -> RewindResult {
     try decode(RewindResult.self, from: try await request("rewind_files", ["user_message_id": .string(userMessageId), "dry_run": .bool(dryRun)]), subtype: "rewind_files")
   }
 
+  /// Every MCP server's connection status and tools.
   public func mcpStatus() async throws -> [McpServerStatus] {
     let payload = try await request("mcp_status")
     return try decode([McpServerStatus].self, from: payload["mcpServers"] ?? [], subtype: "mcp_status")
   }
 
-  /// Sends any control request and returns the success payload. Use for subtypes this type does not wrap.
+  /// Sends any control request. Use it for subtypes this type does not wrap.
+  ///
+  /// - Parameters:
+  ///   - subtype: The request's `subtype`, such as `get_settings`.
+  ///   - fields: The request's other fields.
+  ///   - timeout: How long to wait for the reply.
+  /// - Returns: The success payload.
+  /// - Throws: ``EngineError/controlError(subtype:message:code:)`` when the CLI answers with an error,
+  ///   ``EngineError/timeout(subtype:)``, or ``EngineError/notRunning``.
   @discardableResult
   public func request(_ subtype: String, _ fields: [String: JSONValue] = [:], timeout: Duration = .seconds(60)) async throws -> JSONValue {
     guard let transport else { throw EngineError.notRunning }
@@ -361,7 +448,9 @@ public actor ClaudeSession {
     fail(requestId, with: error)
   }
 
-  /// Closes stdin and waits for the CLI to exit, terminating it after `timeout`.
+  /// Closes stdin and waits for the CLI to exit.
+  ///
+  /// - Parameter timeout: How long to wait before terminating the process.
   public func close(timeout: Duration = .seconds(10)) async {
     isClosing = true
     guard let transport else { return }

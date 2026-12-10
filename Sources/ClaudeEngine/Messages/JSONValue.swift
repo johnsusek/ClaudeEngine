@@ -1,6 +1,13 @@
 import Foundation
 
 /// Any JSON value. Used wherever the CLI sends data the engine does not model.
+///
+/// Literals build values directly, and the subscript and accessors read them without a cast:
+///
+/// ```swift
+/// let schema: JSONValue = ["type": "object", "properties": ["path": ["type": "string"]]]
+/// let type = schema["type"]?.string
+/// ```
 public enum JSONValue: Sendable, Hashable {
   case null
   case bool(Bool)
@@ -9,6 +16,7 @@ public enum JSONValue: Sendable, Hashable {
   case array([JSONValue])
   case object([String: JSONValue])
 
+  /// The value for `key`, or nil when this is not an object or has no such key.
   public subscript(key: String) -> JSONValue? {
     guard case .object(let fields) = self else { return nil }
     return fields[key]
@@ -22,14 +30,22 @@ public enum JSONValue: Sendable, Hashable {
   public var array: [JSONValue]? { if case .array(let value) = self { value } else { nil } }
   public var object: [String: JSONValue]? { if case .object(let value) = self { value } else { nil } }
 
-  /// Parses JSON text. Several times faster than decoding `JSONValue` through `JSONDecoder`,
+  /// Parses JSON text. It is several times faster than decoding through `JSONDecoder`,
   /// whose `Codable` path has to try each kind of value in turn.
+  ///
+  /// - Parameter data: UTF-8 JSON text. Top-level fragments such as `"text"` or `3` are allowed.
+  /// - Throws: The `JSONSerialization` error for malformed text.
   public init(parsing data: Data) throws {
     self.init(foundation: try JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed))
   }
 
-  /// The JSON text with every unpaired UTF-16 surrogate escape (`\ud83d` without its low half, or a stray low half) replaced by `\ufffd`,
-  /// or nil when it has none. Node writes lone surrogates this way when it cuts a string through an emoji, and Foundation's parsers reject them.
+  /// Replaces every unpaired UTF-16 surrogate escape with `\ufffd`.
+  ///
+  /// Node writes lone surrogates (`\ud83d` without its low half, or a stray low half) when it cuts a string
+  /// through an emoji, and Foundation's parsers reject them.
+  ///
+  /// - Parameter data: JSON text.
+  /// - Returns: The repaired text, or nil when it had no lone surrogates.
   public static func repairingLoneSurrogates(_ data: Data) -> Data? {
     let backslash = UInt8(ascii: "\\")
     let bytes = [UInt8](data)
@@ -87,6 +103,9 @@ public enum JSONValue: Sendable, Hashable {
   }
 
   /// Decodes this value into a typed model.
+  ///
+  /// - Parameter type: The model type.
+  /// - Throws: A `DecodingError` when the value does not fit the model.
   public func decode<Model: Decodable>(_ type: Model.Type) throws -> Model {
     try JSONDecoder().decode(type, from: JSONEncoder().encode(self))
   }

@@ -5,7 +5,9 @@ import System
 /// A `claude` executable plus the PATH it needs. GUI apps launch with a minimal PATH,
 /// so the login shell's PATH is passed on to find node and other tools the CLI runs.
 public struct ClaudeInstallation: Sendable, Hashable {
+  /// The `claude` binary.
   public var executable: URL
+  /// The PATH the CLI runs with.
   public var searchPath: String
 
   public init(executable: URL, searchPath: String) {
@@ -14,6 +16,10 @@ public struct ClaudeInstallation: Sendable, Hashable {
   }
 
   /// Finds `claude` on the PATH of an interactive login shell, the kind that reads `.zshrc` and `.bashrc`.
+  ///
+  /// - Parameter shell: The shell to ask. Defaults to the user's `SHELL`.
+  /// - Throws: ``EngineError/executableNotFound(searchPath:)`` when no directory on the PATH has `claude`,
+  ///   or ``EngineError/commandFailed(command:stderr:)`` when the shell does not print its PATH within 20 seconds.
   public static func locate(shell: String = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh") async throws -> ClaudeInstallation {
     let marker = "__CLAUDE_ENGINE_PATH__"
     // Keeps oh-my-zsh from prompting for an update or starting tmux.

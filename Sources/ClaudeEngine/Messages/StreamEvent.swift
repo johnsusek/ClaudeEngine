@@ -1,15 +1,20 @@
 import Foundation
 
-/// A partial-message event, sent when `includePartialMessages` is on.
+/// A partial-message event, sent when ``SessionOptions/includePartialMessages`` is on.
+///
+/// The events follow the Messages API's streaming format. The complete ``AssistantMessage`` arrives after them.
 public struct StreamEvent: Sendable, Decodable {
+  /// New content for the block at an index.
   public enum Delta: Sendable, Hashable {
     case text(String)
     case thinking(String)
     case signature(String)
+    /// A fragment of a tool call's input JSON; the fragments join into the whole input.
     case inputJSON(String)
     case unknown(JSONValue)
   }
 
+  /// One server-sent event of the Messages API.
   public enum Event: Sendable {
     case messageStart(id: String?, model: String?)
     case contentBlockStart(index: Int, block: ContentBlock)
@@ -21,6 +26,7 @@ public struct StreamEvent: Sendable, Decodable {
   }
 
   public let event: Event
+  /// The Agent tool call whose subagent is writing; nil for the main conversation.
   public let parentToolUseId: String?
 
   private enum CodingKeys: String, CodingKey {

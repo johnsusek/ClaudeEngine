@@ -1,40 +1,53 @@
 import Foundation
 
-/// Launch settings for one CLI process. `--resume` does not restore flags such as
-/// MCP config, added directories, settings or tool lists, so pass them on every launch.
+/// Launch settings for one CLI process.
+///
+/// Each property maps to a CLI flag, environment variable or `initialize` field.
+/// `--resume` does not restore MCP configs, added directories, settings or tool lists, so set them on every launch.
 public struct SessionOptions: Sendable {
+  /// The process's working directory, which is the project the session works in.
   public var workingDirectory: URL
   /// The CLI to run. Nil finds `claude` on the login shell's PATH.
   public var installation: ClaudeInstallation?
+  /// `--model`: an alias such as `opus` or a model id.
   public var model: String?
+  /// `--effort`: `low`, `medium`, `high`, `xhigh` or `max`.
   public var effort: String?
   /// What thinking blocks carry. Nil leaves the CLI's default, which sends them with empty text.
   public var thinkingDisplay: ThinkingDisplay?
+  /// `--permission-mode`.
   public var permissionMode: PermissionMode?
   /// Session id to resume.
   public var resume: String?
-  /// With `resume`, keep history up to and including this message uuid. Rewinds the conversation.
+  /// With ``resume``, keep history up to and including this message uuid. Rewinds the conversation.
   public var resumeSessionAt: String?
-  /// With `resume`, continue under a new session id.
+  /// With ``resume``, continue under a new session id.
   public var forkSession = false
   /// Runs the session in a new git worktree at `<repo>/.claude/worktrees/<name>`.
   public var worktree: WorktreeRequest?
   /// Id for a new session.
   public var sessionId: String?
+  /// Replaces the default system prompt.
   public var systemPrompt: String?
+  /// Added to the end of the system prompt.
   public var appendSystemPrompt: String?
+  /// Tools that run without a permission prompt, as permission rules such as `Bash(git status:*)`.
   public var allowedTools: [String] = []
+  /// Tools removed from the model's tool list.
   public var disallowedTools: [String] = []
+  /// Directories outside ``workingDirectory`` that tools may read and edit.
   public var additionalDirectories: [URL] = []
   /// MCP config files or JSON strings.
   public var mcpConfigs: [String] = []
+  /// Uses only the servers in ``mcpConfigs``, ignoring MCP servers from settings files.
   public var strictMcpConfig = false
   /// A settings file path or JSON string.
   public var settings: String?
+  /// Streams output as ``StreamEvent`` messages while the model writes it.
   public var includePartialMessages = true
   /// Turns on TaskCreate, TaskGet, TaskList and TaskUpdate, which `-p` leaves off.
   public var enableTaskTools = false
-  /// Backs up files before Edit and Write change them so `rewindFiles` can restore them. Bash changes are not tracked.
+  /// Backs up files before Edit and Write change them so ``ClaudeSession/rewindFiles(to:dryRun:)`` can restore them. Bash changes are not tracked.
   public var enableFileCheckpointing = false
   /// Echoes each sent user message back as a `user` message with `isReplay`, confirming when it was taken.
   public var replayUserMessages = false
@@ -47,6 +60,7 @@ public struct SessionOptions: Sendable {
   /// Appended last, for flags this struct does not cover.
   public var extraArguments: [String] = []
 
+  /// What ``thinkingDisplay`` asks the CLI to put in thinking blocks.
   public enum ThinkingDisplay: String, Sendable {
     /// A prose summary of the thinking.
     case summarized
@@ -56,11 +70,15 @@ public struct SessionOptions: Sendable {
     case highlights
   }
 
+  /// Which worktree ``worktree`` creates.
   public enum WorktreeRequest: Sendable, Hashable {
+    /// A worktree with a generated name.
     case automatic
+    /// A worktree with this name.
     case named(String)
   }
 
+  /// Creates options with every flag at the CLI's default, except ``includePartialMessages``.
   public init(workingDirectory: URL) {
     self.workingDirectory = workingDirectory
   }

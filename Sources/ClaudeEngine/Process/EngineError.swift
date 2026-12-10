@@ -1,15 +1,20 @@
 import Foundation
 
+/// Errors the engine throws. Each has a `localizedDescription` fit to show the user.
 public enum EngineError: Error, Sendable, Equatable {
   /// No `claude` executable on the login shell's PATH.
   case executableNotFound(searchPath: String)
+  /// ``ClaudeSession/start()`` ran twice.
   case alreadyStarted
+  /// The session has not started, or its process has exited.
   case notRunning
   /// The CLI exited; `stderr` holds its last lines.
   case processExited(code: Int32, signaled: Bool, stderr: String)
   /// The CLI answered a control request with an error.
   case controlError(subtype: String, message: String, code: String?)
+  /// A control request got no reply in time.
   case timeout(subtype: String)
+  /// A reply did not have the shape the engine expects.
   case invalidResponse(String)
   /// Not a JPEG, PNG, GIF, WebP or PDF.
   case unsupportedAttachment(String)

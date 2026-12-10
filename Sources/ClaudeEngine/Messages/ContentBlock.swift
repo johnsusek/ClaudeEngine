@@ -4,15 +4,21 @@ import UniformTypeIdentifiers
 /// A content block inside an assistant or user message.
 public enum ContentBlock: Sendable, Hashable {
   case text(String)
+  /// What the text holds depends on ``SessionOptions/thinkingDisplay``.
   case thinking(String, signature: String?)
+  /// Thinking the API encrypted, kept so it can be sent back.
   case redactedThinking(String)
   case toolUse(id: String, name: String, input: JSONValue)
+  /// The output of the ``toolUse(id:name:input:)`` block with id `toolUseId`.
   case toolResult(toolUseId: String, content: [ContentBlock], isError: Bool)
   case image(MediaSource)
+  /// A PDF.
   case document(MediaSource)
+  /// A block type this library does not know.
   case unknown(JSONValue)
 }
 
+/// Where an image or document's bytes are.
 public enum MediaSource: Sendable, Hashable {
   case base64(Data, mediaType: String)
   case url(String)
@@ -98,6 +104,9 @@ public enum InputBlock: Sendable, Hashable {
   case document(Data, mediaType: String)
 
   /// Reads an image or PDF from disk.
+  ///
+  /// - Parameter url: A JPEG, PNG, GIF, WebP or PDF file.
+  /// - Throws: ``EngineError/unsupportedAttachment(_:)`` for any other type, or the error reading the file.
   public static func file(_ url: URL) throws -> InputBlock {
     let type = UTType(filenameExtension: url.pathExtension)
     let supportedImages: [UTType] = [.jpeg, .png, .gif, .webP]
@@ -106,6 +115,7 @@ public enum InputBlock: Sendable, Hashable {
     return type == .pdf ? .document(data, mediaType: mediaType) : .image(data, mediaType: mediaType)
   }
 
+  /// The block as the Messages API spells it.
   public var json: JSONValue {
     switch self {
     case .text(let text):

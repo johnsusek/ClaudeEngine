@@ -1,9 +1,13 @@
 import Foundation
 
 /// One stream-json message from the CLI that is not part of the control protocol.
-/// `raw` always holds the full frame, so fields the typed models skip stay reachable.
+///
+/// ``raw`` always holds the full frame, so fields the typed models skip stay reachable.
+/// ``decode(_:from:)`` also reads the lines of the CLI's saved transcripts.
 public struct Message: Sendable {
+  /// The frame's type, decoded.
   public enum Kind: Sendable {
+    /// `system/init`.
     case systemInit(SystemInit)
     /// `system/task_summary`: the CLI's one line on what it is doing now, nil when it goes idle.
     /// The CLI sends these only to hosts it writes summaries for, which it decides from `CLAUDE_CODE_ENTRYPOINT`.
@@ -12,25 +16,33 @@ public struct Message: Sendable {
     case status(SystemStatus)
     /// `system/session_title_changed`: the session's name, after each rename and at launch when it has one. AI titles do not count.
     case titleChanged(String)
-    /// `prompt_suggestion`: the predicted next prompt, after each turn when `SessionOptions.promptSuggestions` is on.
+    /// `prompt_suggestion`: the predicted next prompt, after each turn when ``SessionOptions/promptSuggestions`` is on.
     case promptSuggestion(String)
+    /// Any other `system` frame. Read its fields from ``Message/raw``.
     case system(subtype: String)
     case assistant(AssistantMessage)
     case user(UserMessage)
+    /// The end of a turn.
     case result(ResultMessage)
+    /// Partial output, with ``SessionOptions/includePartialMessages`` on.
     case streamEvent(StreamEvent)
+    /// A frame type this library does not know, such as one a newer CLI added.
     case unknown(type: String)
   }
 
   public let kind: Kind
+  /// The whole frame.
   public let raw: JSONValue
   /// When the CLI wrote the frame. Only `assistant` and `user` frames carry a date, live and in saved transcripts.
   public let timestamp: Date?
 
+  /// The frame's `type` field.
   public var type: String { raw["type"]?.string ?? "" }
   public var sessionId: String? { raw["session_id"]?.string }
+  /// The message's id in the transcript, for ``SessionOptions/resumeSessionAt`` and ``ClaudeSession/rewindFiles(to:dryRun:)``.
   public var uuid: String? { raw["uuid"]?.string }
 
+  /// Wraps a decoded frame, reading ``timestamp`` from it.
   public init(kind: Kind, raw: JSONValue) {
     self.kind = kind
     self.raw = raw
@@ -39,7 +51,13 @@ public struct Message: Sendable {
     }
   }
 
-  /// Decodes a frame. Unknown types become `.unknown`; a known type that fails to decode throws.
+  /// Decodes a frame or a transcript line.
+  ///
+  /// - Parameters:
+  ///   - raw: The frame parsed as JSON.
+  ///   - data: The same frame's bytes, decoded again into the typed models.
+  /// - Returns: The message. A frame type this library does not know becomes ``Kind/unknown(type:)``.
+  /// - Throws: A `DecodingError` when a known type is missing fields it needs.
   public static func decode(_ raw: JSONValue, from data: Data) throws -> Message {
     let decoder = JSONDecoder()
     let type = raw["type"]?.string ?? ""
@@ -76,6 +94,7 @@ public struct Message: Sendable {
 
 /// `system/init`, sent once per process when the first turn starts.
 public struct SystemInit: Sendable, Decodable {
+  /// An MCP server and its connection status at launch.
   public struct McpServer: Sendable, Decodable, Hashable {
     public let name: String
     public let status: String
@@ -85,6 +104,7 @@ public struct SystemInit: Sendable, Decodable {
   public let cwd: String
   public let model: String
   public let permissionMode: PermissionMode
+  /// Every tool the model can call.
   public let tools: [String]
   public let mcpServers: [McpServer]
   public let slashCommands: [String]
@@ -105,7 +125,7 @@ public struct SystemInit: Sendable, Decodable {
   }
 }
 
-/// `system/status`. The CLI sends one with `permissionMode` after every mode change, whether a
+/// `system/status`. The CLI sends one with ``permissionMode`` after every mode change, whether a
 /// `set_permission_mode` request, an approved plan or an allowed "accept edits for this session" made it.
 public struct SystemStatus: Sendable, Decodable, Hashable {
   /// `requesting` or `compacting`; nil on a frame that only reports the mode.
@@ -113,6 +133,7 @@ public struct SystemStatus: Sendable, Decodable, Hashable {
   public let permissionMode: PermissionMode?
 }
 
+/// Token counts for one request or a whole turn.
 public struct Usage: Sendable, Decodable, Hashable {
   public let inputTokens: Int?
   public let outputTokens: Int?
@@ -129,10 +150,12 @@ public struct Usage: Sendable, Decodable, Hashable {
 
 /// A complete assistant message. With partial messages on, its text already arrived as stream events.
 public struct AssistantMessage: Sendable, Decodable {
+  /// The API message.
   public struct Body: Sendable, Decodable {
     public let id: String
     public let model: String
     public let content: [ContentBlock]
+    /// Such as `end_turn` or `tool_use`.
     public let stopReason: String?
     public let usage: Usage?
 
@@ -143,6 +166,7 @@ public struct AssistantMessage: Sendable, Decodable {
   }
 
   public let message: Body
+  /// The Agent tool call whose subagent wrote this message; nil for the main conversation.
   public let parentToolUseId: String?
 
   private enum CodingKeys: String, CodingKey {
@@ -154,9 +178,11 @@ public struct AssistantMessage: Sendable, Decodable {
 /// A user turn: tool results the CLI produced, or a replayed prompt.
 public struct UserMessage: Sendable, Decodable {
   public let content: [ContentBlock]
+  /// The Agent tool call whose subagent this message belongs to; nil for the main conversation.
   public let parentToolUseId: String?
+  /// The tool's structured result, which the CLI keeps beside the text the model sees.
   public let toolUseResult: JSONValue?
-  /// Why calls this message answers did not run to their end, by tool_use id, as `ToolCall.nonExecution` reads.
+  /// Why calls this message answers did not run to their end, by tool_use id, such as `denied` or `interrupted`.
   public let nonExecution: [String: String]
   /// The `_meta` an MCP tool returned with its result.
   public let toolMeta: JSONValue?
@@ -205,13 +231,18 @@ public struct UserMessage: Sendable, Decodable {
 
 /// End of a turn.
 public struct ResultMessage: Sendable, Decodable {
+  /// `success`, or the kind of error, such as `error_max_turns`.
   public let subtype: String
   public let isError: Bool
+  /// The final assistant text.
   public let result: String?
   public let errors: [String]?
   public let stopReason: String?
+  /// API requests the turn made.
   public let numTurns: Int
+  /// Wall time for the turn.
   public let durationMs: Int
+  /// Time spent waiting on the API.
   public let durationApiMs: Int
   /// A client-side estimate; subscription users are not billed this amount.
   public let totalCostUsd: Double?

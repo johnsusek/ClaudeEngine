@@ -1,14 +1,18 @@
 import Foundation
 
+/// A slash command or skill the CLI offers.
 public struct SlashCommand: Sendable, Decodable, Hashable {
+  /// The name without its slash.
   public let name: String
   public let description: String
+  /// Placeholder text for the arguments, such as `<file>`; empty when it takes none.
   public let argumentHint: String
   public let aliases: [String]?
 }
 
 /// The `initialize` reply: what this CLI offers before any turn runs.
 public struct InitializeInfo: Sendable, Decodable {
+  /// A subagent type the model can start.
   public struct Agent: Sendable, Decodable, Hashable {
     public let name: String
     public let description: String
@@ -17,15 +21,18 @@ public struct InitializeInfo: Sendable, Decodable {
 
   /// Codable so an app can keep the last list for a conversation with no process running.
   public struct Model: Sendable, Codable, Hashable {
+    /// What to pass to ``ClaudeSession/setModel(_:)``, such as `opus`.
     public let value: String
     public let displayName: String
     public let description: String
+    /// The model id the alias resolves to now.
     public let resolvedModel: String?
     public let supportedEffortLevels: [String]?
     public let supportsFastMode: Bool?
     public let supportsAutoMode: Bool?
   }
 
+  /// The logged-in account.
   public struct Account: Sendable, Decodable, Hashable {
     public let email: String?
     public let organization: String?
@@ -37,14 +44,16 @@ public struct InitializeInfo: Sendable, Decodable {
 
   public let commands: [SlashCommand]
   public let agents: [Agent]
+  /// The models the account can pick, for a model menu.
   public let models: [Model]
   public let account: Account
+  /// The current output style.
   public let outputStyle: String
   public let availableOutputStyles: [String]
   public let claudeCodeVersion: String?
   /// The mode the session launched in. Later changes arrive as `system/status` frames.
   public let currentPermissionMode: PermissionMode?
-  /// off, on or cooldown. A stream-json session starts off until `setFastMode(true)` opts in.
+  /// off, on or cooldown. A stream-json session starts off until ``ClaudeSession/setFastMode(_:)`` opts in.
   public let fastModeState: String?
 
   private enum CodingKeys: String, CodingKey {
@@ -65,7 +74,9 @@ public struct AppliedSettings: Sendable, Decodable, Hashable {
   public let effort: String?
 }
 
+/// How full the context window is, from ``ClaudeSession/contextUsage(summary:)``.
 public struct ContextUsage: Sendable, Decodable {
+  /// One kind of content in the context, such as the system prompt, tools or messages.
   public struct Category: Sendable, Decodable, Hashable {
     public let id: String?
     public let name: String
@@ -77,10 +88,12 @@ public struct ContextUsage: Sendable, Decodable {
   public let categories: [Category]
   public let totalTokens: Int
   public let maxTokens: Int
+  /// From 0 to 100.
   public let percentage: Double
   public let model: String
 }
 
+/// One MCP server's state, from ``ClaudeSession/mcpStatus()``.
 public struct McpServerStatus: Sendable, Decodable, Hashable {
   public struct Tool: Sendable, Decodable, Hashable {
     public let name: String
@@ -96,7 +109,7 @@ public struct McpServerStatus: Sendable, Decodable, Hashable {
   public let tools: [Tool]?
 }
 
-/// The `get_usage` reply: session totals and plan limits. `raw` holds the rest of the reply.
+/// The `get_usage` reply: session totals and plan limits. ``raw`` holds the rest of the reply.
 public struct PlanUsage: Sendable, Decodable {
   public struct SessionTotals: Sendable, Decodable, Hashable {
     /// A client-side estimate; subscription users are not billed this amount.
@@ -172,6 +185,7 @@ public struct PlanUsage: Sendable, Decodable {
   }
 }
 
+/// The reply to ``ClaudeSession/setMcpServers(_:)``.
 public struct McpSetServersResult: Sendable, Hashable, Decodable {
   public let added: [String]
   public let removed: [String]
@@ -179,6 +193,7 @@ public struct McpSetServersResult: Sendable, Hashable, Decodable {
   public let errors: [String: String]
 }
 
+/// What ``ClaudeSession/reloadPlugins()`` found on disk.
 public struct PluginReload: Sendable, Decodable {
   public struct Plugin: Sendable, Decodable, Hashable {
     public let name: String
@@ -199,10 +214,15 @@ public struct PluginReload: Sendable, Decodable {
   }
 }
 
+/// A settings file ``ClaudeSession/updateSettings(_:in:)`` can write.
 public enum SettingsFile: String, Sendable {
-  case localSettings, userSettings
+  /// `.claude/settings.local.json` in the project, which git ignores.
+  case localSettings
+  /// `~/.claude/settings.json`.
+  case userSettings
 }
 
+/// Every permission rule in force, from ``ClaudeSession/permissionRules()``.
 public struct PermissionRules: Sendable, Decodable, Hashable {
   public struct Rule: Sendable, Decodable, Hashable {
     /// allow, deny or ask.
@@ -213,9 +233,11 @@ public struct PermissionRules: Sendable, Decodable, Hashable {
     public let rule: String
     /// persistent, session or readonly.
     public let editability: String
+    /// Set when a higher-priority source overrides the rule.
     public let notInEffect: Bool?
   }
 
+  /// A directory tools may read and edit.
   public struct Directory: Sendable, Decodable, Hashable {
     public let path: String
     public let source: String
@@ -224,16 +246,20 @@ public struct PermissionRules: Sendable, Decodable, Hashable {
   public let rules: [Rule]
   public let workspaceDirectories: [Directory]
   public let originalCwd: String
+  /// Set when managed policy allows only its own rules.
   public let managedOnly: Bool
 }
 
+/// Configured hooks, from ``ClaudeSession/hooks()``.
 public struct HooksListing: Sendable, Decodable, Hashable {
+  /// A hook event, such as `PreToolUse`.
   public struct Event: Sendable, Decodable, Hashable {
     public let name: String
     public let summary: String
     public let supportsMatcher: Bool
   }
 
+  /// One configured hook.
   public struct Hook: Sendable, Decodable, Hashable {
     public let event: String
     public let matcher: String
@@ -249,9 +275,12 @@ public struct HooksListing: Sendable, Decodable, Hashable {
   public let hooks: [Hook]
 }
 
+/// The tail of a background task's output, from ``ClaudeSession/taskOutput(_:)``.
 public struct TaskOutput: Sendable, Decodable, Hashable {
   public let output: String
+  /// The size of the whole output.
   public let totalBytes: Int
+  /// Set when ``output`` is only the end of it.
   public let truncated: Bool
 
   private enum CodingKeys: String, CodingKey {
@@ -260,8 +289,10 @@ public struct TaskOutput: Sendable, Decodable, Hashable {
   }
 }
 
+/// The reply to ``ClaudeSession/rewindFiles(to:dryRun:)``.
 public struct RewindResult: Sendable, Hashable, Decodable {
   public let canRewind: Bool
+  /// Why the rewind could not run.
   public let error: String?
   /// Reported by dry runs.
   public let filesChanged: [String]?
@@ -269,6 +300,7 @@ public struct RewindResult: Sendable, Hashable, Decodable {
   public let deletions: Int?
 }
 
+/// The reply to ``ClaudeSession/interrupt(cancelQueued:)``.
 public struct InterruptReceipt: Sendable, Hashable, Decodable {
   /// Uuids of queued user messages that will still run.
   public let stillQueued: [String]
