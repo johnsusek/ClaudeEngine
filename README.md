@@ -2,9 +2,7 @@
 
 <p align="center"><img src="icon.svg" width="120" alt="ClaudeEngine icon"></p>
 
-A Swift SDK for [Claude Code](https://code.claude.com). It runs the `claude` CLI as one long-lived process per conversation and speaks the same stream-json and control protocol as Anthropic's Agent SDK, which ships for Python and TypeScript only. A Mac app can drive Claude Code with it directly, with no Node or Python sidecar. It has no UI; [Theseus](https://github.com/johnsusek/Theseus) is one app built on it.
-
-ClaudeEngine is an independent project, not made or endorsed by Anthropic.
+A Swift SDK for [Claude Code](https://code.claude.com). It runs the `claude` CLI as one long-lived process per conversation and speaks the same stream-json and control protocol as Anthropic's Agent SDK. A Mac app can drive Claude Code with it directly, with no Node or Python sidecar. [Theseus](https://github.com/johnsusek/Theseus) is a macOS app built on it.
 
 ## Features
 
@@ -18,20 +16,20 @@ Compared with Anthropic's Python `claude-agent-sdk` as of December 2026:
 
 | Python SDK | ClaudeEngine |
 |---|---|
-| `ClaudeSDKClient` | `ClaudeSession` |
-| `query()` one-shot call | Not yet; start a `ClaudeSession` and send one prompt |
-| `include_partial_messages` | `includePartialMessages`, on by default |
-| `can_use_tool` | Permission handler passed to `ClaudeSession` |
-| `create_sdk_mcp_server` | `HostServer` and `HostTool` |
-| `hooks` callbacks | Not yet; `hooks()` lists the hooks configured in settings |
-| `interrupt`, `set_model`, `set_permission_mode` | `interrupt`, `setModel`, `setPermissionMode`, plus `setEffort`, `setFastMode`, `setOutputStyle` |
-| `rewind_files`, `enable_file_checkpointing` | `rewindFiles(to:)`, `enableFileCheckpointing` |
-| `get_mcp_status` and MCP runtime control | `mcpStatus`, `setMcpServers`, `setMcpServerEnabled`, `reconnectMcpServer` |
-| `resume`, `fork_session` | `resume`, `resumeSessionAt`, `forkSession` |
-| `system_prompt`, `allowed_tools`, `disallowed_tools`, `add_dirs`, `strict_mcp_config` | Same names on `SessionOptions` |
-| `agents`, `setting_sources`, `plugins`, `output_format`, `max_turns`, `max_budget_usd`, `fallback_model`, `sandbox` | The matching CLI flags through `extraArguments`, or `settings` for sandbox |
-| `session_store` | Not supported |
-| Bundled CLI | Not supported; uses your installed `claude` |
+| `ClaudeSDKClient` | ✅ `ClaudeSession` |
+| `query()` one-shot call | ❌ Not yet; start a `ClaudeSession` and send one prompt |
+| `include_partial_messages` | ✅ `includePartialMessages`, on by default |
+| `can_use_tool` | ✅ Permission handler passed to `ClaudeSession` |
+| `create_sdk_mcp_server` | ✅ `HostServer` and `HostTool` |
+| `hooks` callbacks | ❌ Not yet; `hooks()` lists the hooks configured in settings |
+| `interrupt`, `set_model`, `set_permission_mode` | ✅ `interrupt`, `setModel`, `setPermissionMode`, plus `setEffort`, `setFastMode`, `setOutputStyle` |
+| `rewind_files`, `enable_file_checkpointing` | ✅ `rewindFiles(to:)`, `enableFileCheckpointing` |
+| `get_mcp_status` and MCP runtime control | ✅ `mcpStatus`, `setMcpServers`, `setMcpServerEnabled`, `reconnectMcpServer` |
+| `resume`, `fork_session` | ✅ `resume`, `resumeSessionAt`, `forkSession` |
+| `system_prompt`, `allowed_tools`, `disallowed_tools`, `add_dirs`, `strict_mcp_config` | ✅ Same names on `SessionOptions` |
+| `agents`, `setting_sources`, `plugins`, `output_format`, `max_turns`, `max_budget_usd`, `fallback_model`, `sandbox` | ✅ The matching CLI flags through `extraArguments`, or `settings` for sandbox |
+| `session_store` | ❌ Not supported |
+| Bundled CLI | ❌ Not supported; uses your installed `claude` |
 
 ClaudeEngine also exposes control requests the Python SDK leaves out, such as `contextUsage`, `usage`, `generateTitle`, `stopTask` and `reloadPlugins`. [ARCHITECTURE.md](ARCHITECTURE.md) lists every public type and how it maps onto the CLI's protocol.
 
