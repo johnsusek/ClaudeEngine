@@ -60,28 +60,6 @@ print(info.commands.map(\.name))
 try await session.send("Summarize the README in this folder.")
 ```
 
-## Documentation
-
-The [documentation](https://johnsusek.github.io/ClaudeEngine/documentation/claudeengine/) covers permissions, host tools, reading transcripts, parity with the Python SDK and every type. To preview it locally:
-
-```bash
-swift package --disable-sandbox preview-documentation --target ClaudeEngine
-```
-
-## Tests
-
-The suite runs a fake CLI (`Tests/ClaudeEngineTests/Fixtures/fake_claude.py`) and replays recorded frames, so it needs no network.
-
-```bash
-swift test
-```
-
-Live tests run real turns with your login and use a small amount of quota:
-
-```bash
-CLAUDE_ENGINE_LIVE=1 swift test --filter LiveTests
-```
-
 ## License
 
 MIT. See [LICENSE](LICENSE).
