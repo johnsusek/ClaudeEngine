@@ -65,9 +65,11 @@ final class Transport: Sendable {
         }
         await onExit(outcome.terminationStatus, nil)
       } catch {
-        launched.finish(throwing: error)
+        // SubprocessError has no localized description, so it would reach the user as "error 1".
+        let failure = error is SubprocessError ? EngineError.subprocessFailed(String(describing: error)) : error
+        launched.finish(throwing: failure)
         outbox.finish()
-        await onExit(nil, error)
+        await onExit(nil, failure)
       }
     }
 

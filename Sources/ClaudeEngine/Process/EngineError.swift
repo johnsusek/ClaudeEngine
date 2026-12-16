@@ -26,6 +26,8 @@ public enum EngineError: Error, Sendable, Equatable {
   case openElsewhere(pid: Int32)
   /// A fork names a message its source transcript does not hold.
   case forkPointMissing(messageId: String)
+  /// A process could not be launched or read, for example because its working directory is gone.
+  case subprocessFailed(String)
 }
 
 extension EngineError: LocalizedError {
@@ -43,6 +45,7 @@ extension EngineError: LocalizedError {
     case .missingArgument(let key): "Missing argument: \(key)"
     case .openElsewhere(let pid): "Another process (pid \(pid)) has this session open."
     case .forkPointMissing(let messageId): "The conversation has no message \(messageId) to fork at."
+    case .subprocessFailed(let detail): detail
     }
   }
 }

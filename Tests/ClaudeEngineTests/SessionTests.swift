@@ -304,6 +304,22 @@ struct SessionTests {
     #expect(processExit.code != 0)
   }
 
+  @Test func missingWorkingDirectoryThrowsAReadableError() async throws {
+    let session = try makeSession(configure: { $0.workingDirectory = URL(filePath: "/nonexistent-claude-engine-folder") })
+
+    do {
+      try await session.start()
+      Issue.record("expected a launch failure")
+    } catch let error as EngineError {
+      guard case .subprocessFailed = error else {
+        Issue.record("unexpected \(error)")
+        return
+      }
+
+      #expect(error.localizedDescription.contains("/nonexistent-claude-engine-folder"))
+    }
+  }
+
   @Test func exitResetsState() async throws {
     let session = try makeSession { _ in
       try? await Task.sleep(for: .seconds(30))
