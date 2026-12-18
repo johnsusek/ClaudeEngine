@@ -8,6 +8,8 @@ public struct SlashCommand: Sendable, Decodable, Hashable {
   /// Placeholder text for the arguments, such as `<file>`; empty when it takes none.
   public let argumentHint: String
   public let aliases: [String]?
+  /// True for the CLI's own entries: commands such as `clear` and bundled skills such as `code-review`.
+  public let builtin: Bool?
 }
 
 /// The `initialize` reply: what this CLI offers before any turn runs.
@@ -85,7 +87,27 @@ public struct ContextUsage: Sendable, Decodable {
     public let isDeferred: Bool?
   }
 
+  /// A skill Claude can load by itself. `path` is nil for a built-in skill.
+  public struct Skill: Sendable, Codable, Hashable {
+    public let name: String
+    /// projectSettings, userSettings, plugin, syncedSkills or built-in.
+    public let source: String
+    public let path: String?
+    public let pluginName: String?
+    public let pluginId: String?
+    public let tokens: Int?
+  }
+
+  /// The skills in the context, present in a summary reply.
+  public struct Skills: Sendable, Decodable, Hashable {
+    public let totalSkills: Int
+    public let includedSkills: Int
+    public let tokens: Int
+    public let skillFrontmatter: [Skill]
+  }
+
   public let categories: [Category]
+  public let skills: Skills?
   public let totalTokens: Int
   public let maxTokens: Int
   /// From 0 to 100.

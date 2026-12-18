@@ -186,3 +186,24 @@ struct DecodingTests {
     #expect(user.toolMeta?["theseus/address"]?.string == "http://localhost:5173/")
   }
 }
+
+struct SkillDecodingTests {
+  @Test func decodesContextUsageSkills() throws {
+    let json = #"{"categories":[],"totalTokens":1,"maxTokens":2,"percentage":0.5,"model":"m","skills":{"totalSkills":2,"includedSkills":2,"tokens":420,"skillFrontmatter":[{"name":"typesafe:typesafe-ai","source":"plugin","pluginName":"typesafe","pluginId":"typesafe@typesafe-ai","path":"/p/SKILL.md","tokens":228},{"name":"code-review","source":"built-in","tokens":402}]}}"#
+    let usage = try JSONDecoder().decode(ContextUsage.self, from: Data(json.utf8))
+    let skills = try #require(usage.skills)
+
+    #expect(skills.totalSkills == 2)
+    #expect(skills.skillFrontmatter[0].pluginName == "typesafe")
+    #expect(skills.skillFrontmatter[1].path == nil)
+    #expect(skills.skillFrontmatter[1].source == "built-in")
+  }
+
+  @Test func decodesBuiltinFlag() throws {
+    let json = #"[{"name":"grill-me","description":"x (user)","argumentHint":""},{"name":"code-review","description":"y","argumentHint":"[low]","aliases":["review"],"builtin":true}]"#
+    let commands = try JSONDecoder().decode([SlashCommand].self, from: Data(json.utf8))
+
+    #expect(commands[0].builtin == nil)
+    #expect(commands[1].builtin == true)
+  }
+}
