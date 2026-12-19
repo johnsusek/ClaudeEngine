@@ -180,10 +180,34 @@ public struct PlanUsage: Sendable, Decodable {
     }
   }
 
+  /// Usage credits, which pay for work once a plan limit is used up. Amounts are credits, not money.
+  public struct Credits: Sendable, Hashable {
+    /// Credits spent this month.
+    public let spent: Double
+    /// The monthly cap; nil when there is none.
+    public let cap: Double?
+    /// normal, warning or critical.
+    public let severity: String
+    /// Whether the cap is reached, which stops work until a limit resets.
+    public let isCapReached: Bool
+
+    public init(spent: Double, cap: Double?, severity: String, isCapReached: Bool) {
+      self.spent = spent
+      self.cap = cap
+      self.severity = severity
+      self.isCapReached = isCapReached
+    }
+
+    /// Credits left before the cap; nil when there is no cap.
+    public var remaining: Double? { cap.map { max($0 - spent, 0) } }
+  }
+
   public let session: SessionTotals
   public let subscriptionType: String?
   public let rateLimitsAvailable: Bool
   public let limits: [Limit]
+  /// Nil when credits are off.
+  public let credits: Credits?
   public internal(set) var raw: JSONValue = .null
 
   private enum CodingKeys: String, CodingKey {
@@ -194,7 +218,8 @@ public struct PlanUsage: Sendable, Decodable {
   }
 
   private enum RateLimitKeys: String, CodingKey {
-    case limits
+    case limits, spend
+    case extraUsage = "extra_usage"
   }
 
   public init(from decoder: any Decoder) throws {
@@ -204,6 +229,19 @@ public struct PlanUsage: Sendable, Decodable {
     rateLimitsAvailable = try container.decodeIfPresent(Bool.self, forKey: .rateLimitsAvailable) ?? false
     let rateLimits = try? container.nestedContainer(keyedBy: RateLimitKeys.self, forKey: .rateLimits)
     limits = try rateLimits?.decodeIfPresent([Limit].self, forKey: .limits) ?? []
+    credits = Self.credits(spend: try rateLimits?.decodeIfPresent(JSONValue.self, forKey: .spend), extra: try rateLimits?.decodeIfPresent(JSONValue.self, forKey: .extraUsage))
+  }
+
+  /// `spend` holds the amounts as credits, each `amount_minor` scaled by `10^exponent`; `extra_usage` says whether the cap is reached.
+  private static func credits(spend: JSONValue?, extra: JSONValue?) -> Credits? {
+    guard let spend, spend["enabled"]?.bool == true, extra?["is_enabled"]?.bool != false else { return nil }
+
+    let amount = { (value: JSONValue?) -> Double? in
+      guard let minor = value?["amount_minor"]?.number else { return nil }
+
+      return minor / pow(10, value?["exponent"]?.number ?? 0)
+    }
+    return Credits(spent: amount(spend["spent"]?["credits"]) ?? 0, cap: amount(spend["cap"]?["credits"]), severity: spend["severity"]?.string ?? "normal", isCapReached: extra?["spend_limit_reached"]?.bool == true)
   }
 }
 

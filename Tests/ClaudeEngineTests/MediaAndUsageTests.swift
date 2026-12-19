@@ -89,6 +89,8 @@ extension SessionTests {
     #expect(usage.limits[1].scopeName == "Opus")
     #expect(usage.limits[1].isActive == false)
     #expect(usage.raw["rate_limits"]?["five_hour"]?["utilization"] == 30)
+    #expect(usage.credits == PlanUsage.Credits(spent: 10.74, cap: 500, severity: "normal", isCapReached: false))
+    #expect(usage.credits?.remaining == 489.26)
     await session.close()
   }
 }
