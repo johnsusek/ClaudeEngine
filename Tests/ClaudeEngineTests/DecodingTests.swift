@@ -166,6 +166,28 @@ struct DecodingTests {
     #expect(!options.arguments(permissionPrompts: false).contains("--permission-prompt-tool"))
   }
 
+  @Test func confinedSessionFlags() {
+    var options = SessionOptions(workingDirectory: URL(filePath: "/tmp/scratch"))
+    let plain = options.arguments(permissionPrompts: false)
+
+    #expect(!plain.contains("--tools") && !plain.contains("--setting-sources") && !plain.contains("--no-session-persistence") && !plain.contains("--restricted"))
+
+    options.tools = []
+    options.settingSources = []
+    options.noSessionPersistence = true
+    let none = options.arguments(permissionPrompts: false)
+
+    #expect(none.joined(separator: " ").contains("--tools  --setting-sources "))
+    #expect(none.contains("--no-session-persistence"))
+
+    options.tools = ["Read", "Write", "Edit"]
+    options.restricted = true
+    let edit = options.arguments(permissionPrompts: false)
+
+    #expect(edit.joined(separator: " ").contains("--tools Read,Write,Edit"))
+    #expect(edit.contains("--restricted"))
+  }
+
   func decode(_ frame: JSONValue) throws -> Message { try Message.decode(frame, from: try frame.encoded()) }
 
   @Test func liveKindsAndMeta() throws {

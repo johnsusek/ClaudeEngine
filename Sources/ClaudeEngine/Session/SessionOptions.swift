@@ -35,6 +35,15 @@ public struct SessionOptions: Sendable {
   public var allowedTools: [String] = []
   /// Tools removed from the model's tool list.
   public var disallowedTools: [String] = []
+  /// `--tools`: the only built-in tools the session has. Empty gives it none; nil leaves the full set.
+  public var tools: [String]?
+  /// `--setting-sources`: which settings files load, from `user`, `project` and `local`. Empty loads none, so no hooks, permission
+  /// rules, MCP servers, output style or skills from any of them; nil loads all three.
+  public var settingSources: [String]?
+  /// `--no-session-persistence`: writes no transcript, so the session cannot be resumed and lists nowhere.
+  public var noSessionPersistence = false
+  /// `--restricted`: tools refuse paths outside the working directory and ``additionalDirectories`` with an error instead of asking.
+  public var restricted = false
   /// Directories outside ``workingDirectory`` that tools may read and edit.
   public var additionalDirectories: [URL] = []
   /// MCP config files or JSON strings.
@@ -120,7 +129,9 @@ public struct SessionOptions: Sendable {
       ("--append-system-prompt", appendSystemPrompt),
       ("--settings", settings),
       ("--allowedTools", allowedTools.isEmpty ? nil : allowedTools.joined(separator: ",")),
-      ("--disallowedTools", disallowedTools.isEmpty ? nil : disallowedTools.joined(separator: ","))
+      ("--disallowedTools", disallowedTools.isEmpty ? nil : disallowedTools.joined(separator: ",")),
+      ("--tools", tools?.joined(separator: ",")),
+      ("--setting-sources", settingSources?.joined(separator: ","))
     ]
 
     for (flag, value) in valued {
@@ -131,6 +142,10 @@ public struct SessionOptions: Sendable {
     if forkSession { arguments.append("--fork-session") }
 
     if replayUserMessages { arguments.append("--replay-user-messages") }
+
+    if noSessionPersistence { arguments.append("--no-session-persistence") }
+
+    if restricted { arguments.append("--restricted") }
 
     switch worktree {
     case .automatic: arguments.append("--worktree")
