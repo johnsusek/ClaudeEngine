@@ -16,6 +16,8 @@ Host tools run without asking by default, because the session adds them to ``Ses
 
 ``HostToolCall/wasAllowed`` tells the handler whether your permission handler approved this call, or whether the CLI ran it on its own through its permission mode or a rule.
 
+The CLI runs every call to a server named `Claude_Browser` without asking, even with ``HostTool/asksPermission`` set, because it takes that server for the Claude desktop app's browser, which asks the user itself. A tool there that needs approval builds a request with ``PermissionRequest/init(toolName:input:toolUseId:)`` and shows it through the same UI as your ``PermissionHandler``.
+
 ### Results
 
 A string literal makes a ``HostToolResult`` of text alone. To return a screenshot, add ``HostToolImage`` values. ``HostToolResult/meta`` carries data back to your app without the model seeing it. It arrives as ``UserMessage/toolMeta`` on the tool's result.

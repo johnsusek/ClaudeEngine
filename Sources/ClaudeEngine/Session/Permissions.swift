@@ -229,6 +229,22 @@ public struct PermissionRequest: Sendable {
     suggestions = (try? request["permission_suggestions"]?.decode([PermissionUpdate].self)) ?? []
     raw = request
   }
+
+  /// A request a host tool raises itself, for a call the CLI ran without asking. Show it through the same UI as your ``PermissionHandler``.
+  public init(toolName: String, input: JSONValue, toolUseId: String?) {
+    requestId = UUID().uuidString
+    self.toolName = toolName
+    displayName = nil
+    self.input = input
+    self.toolUseId = toolUseId
+    agentId = nil
+    description = nil
+    decisionReason = nil
+    blockedPath = nil
+    requiresUserInteraction = false
+    suggestions = []
+    raw = ["tool_name": .string(toolName), "input": input, "tool_use_id": toolUseId.map(JSONValue.string) ?? .null]
+  }
 }
 
 /// A ``PermissionHandler``'s answer to a ``PermissionRequest``.
