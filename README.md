@@ -2,7 +2,7 @@
 
 <p align="center"><img src="icon.svg" width="120" alt="ClaudeEngine icon"></p>
 
-A Swift SDK for [Claude Code](https://code.claude.com). It runs the `claude` CLI as an Actor and speaks the same stream-json and control protocol as Anthropic's Agent SDK. A Mac app can drive Claude Code with it directly, with **no Node or Python** helpers. See [Theseus](https://github.com/johnsusek/Theseus) for a macOS app built on this.
+An unofficial Swift port of the [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview). It runs the `claude` CLI as an Actor and speaks the same stream-json and control protocol as Anthropic's TypeScript and Python SDKs, so a Mac app can drive Claude Code with **no Node or Python** helpers. Most of the Python SDK works, permission callbacks and in-process MCP tools included. Hook callbacks and the one-shot `query()` call don't exist yet; the [parity table](https://johnsusek.github.io/ClaudeEngine/documentation/claudeengine/pythonsdkparity) has the rest. For a full Mac app that uses it, see [Theseus](https://github.com/johnsusek/Theseus).
 
 ### 📒 [Documentation](https://johnsusek.github.io/ClaudeEngine/documentation/claudeengine/) 👈🏻
 
