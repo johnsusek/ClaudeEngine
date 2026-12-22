@@ -26,7 +26,7 @@ extension SessionTests {
     try await session.compact(instructions: "keep the API notes")
     let boundary = await waitFor(&events) { event -> JSONValue? in
       guard case .message(let message) = event, case .system("compact_boundary") = message.kind else { return nil }
-      return message.raw
+      return message.fields
     }
     #expect(boundary?["instructions"] == "/compact keep the API notes")
     await session.close()

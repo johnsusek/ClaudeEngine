@@ -498,55 +498,65 @@ public actor ClaudeSession {
   // MARK: - Inbound
 
   private func receive(_ line: Data) {
-    var line = line
+    do {
+      route(try JSONDecoder().decode(InboundFrame.self, from: line), line: line)
+      return
+    } catch {
+      // A frame with a lone surrogate would otherwise be lost, leaving its tool call running or its control request unanswered.
+      if let repaired = JSONValue.repairingLoneSurrogates(line) {
+        do {
+          route(try JSONDecoder().decode(InboundFrame.self, from: repaired), line: repaired)
+          return
+        } catch {}
+      }
+
+      reject(line, error)
+    }
+  }
+
+  private func route(_ frame: InboundFrame, line: Data) {
+    switch frame {
+    case .controlResponse(let frame): resolve(frame["response"] ?? .null, frame: line)
+    case .controlRequest(let frame): handleControlRequest(frame)
+    case .controlCancel(let requestId): withdraw(requestId)
+    case .message(let message): deliver(message)
+    }
+  }
+
+  /// Reports a line that did not decode. One that is JSON still reaches the host, as a message of unknown type.
+  private func reject(_ line: Data, _ error: any Error) {
     let frame: JSONValue
 
     do {
       frame = try JSONValue(parsing: line)
     } catch {
-      // A frame with a lone surrogate would otherwise be lost, leaving its tool call running or its control request unanswered.
-      guard let repaired = JSONValue.repairingLoneSurrogates(line), let parsed = try? JSONValue(parsing: repaired) else {
-        eventSink.yield(.protocolError("Invalid JSON: \(error)", frame: String(decoding: line, as: UTF8.self)))
-        return
-      }
-
-      line = repaired
-      frame = parsed
+      eventSink.yield(.protocolError("Invalid JSON: \(error)", frame: String(decoding: line, as: UTF8.self)))
+      return
     }
 
-    switch frame["type"]?.string {
-    case "control_response":
-      resolve(frame["response"] ?? .null, frame: line)
-    case "control_request":
-      handleControlRequest(frame)
-    case "control_cancel_request":
-      withdraw(frame["request_id"]?.string)
-    default:
-      deliver(frame, line: line)
-    }
+    let type = frame["type"]?.string ?? ""
+    eventSink.yield(.protocolError("Could not decode \(type): \(error)", frame: String(decoding: line, as: UTF8.self)))
+    eventSink.yield(.message(Message(kind: .unknown(type: type), fields: frame)))
   }
 
-  private func deliver(_ frame: JSONValue, line: Data) {
-    do {
-      let message = try Message.decode(frame, from: line)
-      if case .systemInit(let info) = message.kind { systemInit = info }
+  private func deliver(_ message: Message) {
+    if case .systemInit(let info) = message.kind { systemInit = info }
 
-      if case .system("session_state_changed") = message.kind, let changed = message.raw["state"]?.string.flatMap(SessionState.init) {
-        state = changed
-        eventSink.yield(.stateChanged(changed))
-      }
-
-      if case .system("commands_changed") = message.kind, let changed = try? message.raw["commands"]?.decode([SlashCommand].self) {
-        commands = changed
-        commandChanges += 1
-      }
-
-      eventSink.yield(.message(message))
-    } catch {
-      let type = frame["type"]?.string ?? ""
-      eventSink.yield(.protocolError("Could not decode \(type): \(error)", frame: String(decoding: line, as: UTF8.self)))
-      eventSink.yield(.message(Message(kind: .unknown(type: type), raw: frame)))
+    if case .system("session_state_changed") = message.kind, let changed = message.fields?["state"]?.string.flatMap(SessionState.init) {
+      state = changed
+      eventSink.yield(.stateChanged(changed))
     }
+
+    if case .system("commands_changed") = message.kind, let listed = message.fields?["commands"] {
+      do {
+        commands = try listed.decode([SlashCommand].self)
+        commandChanges += 1
+      } catch {
+        eventSink.yield(.protocolError("Could not decode commands_changed: \(error)", frame: ""))
+      }
+    }
+
+    eventSink.yield(.message(message))
   }
 
   private func resolve(_ response: JSONValue, frame: Data) {
@@ -762,6 +772,30 @@ public actor ClaudeSession {
       return try payload.decode(type)
     } catch {
       throw EngineError.invalidResponse("\(subtype): \(error)")
+    }
+  }
+}
+
+/// A line from the CLI, decoded in one pass: a control frame, kept as JSON for its handler, or a message.
+private enum InboundFrame: Decodable {
+  case controlResponse(JSONValue)
+  case controlRequest(JSONValue)
+  case controlCancel(requestId: String?)
+  case message(Message)
+
+  private enum CodingKeys: String, CodingKey {
+    case type
+    case requestId = "request_id"
+  }
+
+  init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+
+    switch try container.decodeIfPresent(String.self, forKey: .type) {
+    case "control_response": self = .controlResponse(try JSONValue(from: decoder))
+    case "control_request": self = .controlRequest(try JSONValue(from: decoder))
+    case "control_cancel_request": self = .controlCancel(requestId: try container.decodeIfPresent(String.self, forKey: .requestId))
+    default: self = .message(try Message(from: decoder))
     }
   }
 }

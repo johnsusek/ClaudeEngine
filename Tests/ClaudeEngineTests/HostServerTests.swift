@@ -68,8 +68,8 @@ struct HostServerAnswerTests {
 extension SessionTests {
   func hostReply(_ requestId: String) -> (SessionEvent) -> JSONValue? {
     { event in
-      guard case .message(let message) = event, case .system("host_reply") = message.kind, message.raw["reply"]?["request_id"]?.string == requestId else { return nil }
-      return message.raw["reply"]
+      guard case .message(let message) = event, case .system("host_reply") = message.kind, message.fields?["reply"]?["request_id"]?.string == requestId else { return nil }
+      return message.fields?["reply"]
     }
   }
 

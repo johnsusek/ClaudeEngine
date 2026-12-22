@@ -26,19 +26,6 @@ public struct StreamEvent: Sendable, Decodable {
   }
 
   public let event: Event
-  /// The Agent tool call whose subagent is writing; nil for the main conversation.
-  public let parentToolUseId: String?
-
-  private enum CodingKeys: String, CodingKey {
-    case event
-    case parentToolUseId = "parent_tool_use_id"
-  }
-
-  public init(from decoder: any Decoder) throws {
-    let container = try decoder.container(keyedBy: CodingKeys.self)
-    parentToolUseId = try container.decodeIfPresent(String.self, forKey: .parentToolUseId)
-    event = try container.decode(Event.self, forKey: .event)
-  }
 }
 
 extension StreamEvent.Event: Decodable {

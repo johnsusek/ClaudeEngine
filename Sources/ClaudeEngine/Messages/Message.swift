@@ -1,9 +1,10 @@
 import Foundation
 
-/// One stream-json message from the CLI that is not part of the control protocol.
+/// One stream-json message from the CLI that is not part of the control protocol. It decodes the lines of the CLI's saved
+/// transcripts too.
 ///
-/// ``raw`` always holds the full frame, so fields the typed models skip stay reachable.
-/// ``decode(_:from:)`` also reads the lines of the CLI's saved transcripts.
+/// Only `system` frames and frame types this library does not know keep their whole frame, in ``fields``; every other frame keeps
+/// just its typed fields, so a long transcript holds no second copy of itself.
 public struct Message: Sendable {
   /// The frame's type, decoded.
   public enum Kind: Sendable {
@@ -18,7 +19,7 @@ public struct Message: Sendable {
     case titleChanged(String)
     /// `prompt_suggestion`: the predicted next prompt, after each turn when ``SessionOptions/promptSuggestions`` is on.
     case promptSuggestion(String)
-    /// Any other `system` frame. Read its fields from ``Message/raw``.
+    /// Any other `system` frame. Read its fields from ``Message/fields``.
     case system(subtype: String)
     case assistant(AssistantMessage)
     case user(UserMessage)
@@ -31,64 +32,127 @@ public struct Message: Sendable {
   }
 
   public let kind: Kind
-  /// The whole frame.
-  public let raw: JSONValue
+  /// The message's id in the transcript, for ``SessionOptions/resumeSessionAt`` and ``ClaudeSession/rewindFiles(to:dryRun:)``.
+  public let uuid: String?
   /// When the CLI wrote the frame. Only `assistant` and `user` frames carry a date, live and in saved transcripts.
   public let timestamp: Date?
+  /// The Agent tool call whose subagent wrote this frame; nil for the main conversation.
+  public var parentToolUseId: String?
+  /// A prompt the CLI echoes back, as opposed to a tool result or a reply.
+  public var isReplay: Bool
+  /// Where a replayed prompt came from, such as `human`, `peer` or `task_notification`.
+  public var turnOrigin: String?
+  /// The CLI's record of who sent a prompt, such as a subagent handing back its report.
+  public var origin: JSONValue?
+  /// The API error an assistant frame stands in for, such as `rate_limit`.
+  public let error: String?
+  /// The model the user picked, which a fallback can make differ from the one that replied. Only saved transcripts carry it.
+  public let requestedModel: String?
+  /// The effort level a reply ran at. Only saved transcripts carry it.
+  public let effort: String?
+  /// The permission mode a saved prompt was sent in, or a `system/status` frame reports.
+  public let permissionMode: PermissionMode?
+  /// The whole frame of a ``Kind/system(subtype:)`` or ``Kind/unknown(type:)`` message, whose fields vary by subtype. Nil for every
+  /// other kind.
+  public let fields: JSONValue?
+
+  public init(kind: Kind, uuid: String? = nil, timestamp: Date? = nil, parentToolUseId: String? = nil, isReplay: Bool = false, turnOrigin: String? = nil, origin: JSONValue? = nil, error: String? = nil, requestedModel: String? = nil, effort: String? = nil, permissionMode: PermissionMode? = nil, fields: JSONValue? = nil) {
+    self.kind = kind
+    self.uuid = uuid
+    self.timestamp = timestamp
+    self.parentToolUseId = parentToolUseId
+    self.isReplay = isReplay
+    self.turnOrigin = turnOrigin
+    self.origin = origin
+    self.error = error
+    self.requestedModel = requestedModel
+    self.effort = effort
+    self.permissionMode = permissionMode
+    self.fields = fields
+  }
 
   /// The frame's `type` field.
-  public var type: String { raw["type"]?.string ?? "" }
-  public var sessionId: String? { raw["session_id"]?.string }
-  /// The message's id in the transcript, for ``SessionOptions/resumeSessionAt`` and ``ClaudeSession/rewindFiles(to:dryRun:)``.
-  public var uuid: String? { raw["uuid"]?.string }
-
-  /// Wraps a decoded frame, reading ``timestamp`` from it.
-  public init(kind: Kind, raw: JSONValue) {
-    self.kind = kind
-    self.raw = raw
-    timestamp = raw["timestamp"]?.string.flatMap { text in
-      (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(text)) ?? (try? Date.ISO8601FormatStyle().parse(text))
+  public var type: String {
+    switch kind {
+    case .systemInit, .taskSummary, .status, .titleChanged, .system: "system"
+    case .assistant: "assistant"
+    case .user: "user"
+    case .result: "result"
+    case .promptSuggestion: "prompt_suggestion"
+    case .streamEvent: "stream_event"
+    case .unknown(let type): type
     }
   }
 
-  /// Decodes a frame or a transcript line.
-  ///
-  /// - Parameters:
-  ///   - raw: The frame parsed as JSON.
-  ///   - data: The same frame's bytes, decoded again into the typed models.
-  /// - Returns: The message. A frame type this library does not know becomes ``Kind/unknown(type:)``.
-  /// - Throws: A `DecodingError` when a known type is missing fields it needs.
-  public static func decode(_ raw: JSONValue, from data: Data) throws -> Message {
-    let decoder = JSONDecoder()
-    let type = raw["type"]?.string ?? ""
-    let kind: Kind
-
-    switch type {
-    case "system" where raw["subtype"]?.string == "init":
-      kind = .systemInit(try decoder.decode(SystemInit.self, from: data))
-    case "system" where raw["subtype"]?.string == "task_summary":
-      kind = .taskSummary(raw["detail"]?.string)
-    case "system" where raw["subtype"]?.string == "status":
-      kind = .status(try decoder.decode(SystemStatus.self, from: data))
-    case "system" where raw["subtype"]?.string == "session_title_changed":
-      kind = .titleChanged(raw["title"]?.string ?? "")
-    case "system":
-      kind = .system(subtype: raw["subtype"]?.string ?? "")
-    case "assistant":
-      kind = .assistant(try decoder.decode(AssistantMessage.self, from: data))
-    case "user":
-      kind = .user(try decoder.decode(UserMessage.self, from: data))
-    case "result":
-      kind = .result(try decoder.decode(ResultMessage.self, from: data))
-    case "prompt_suggestion":
-      kind = .promptSuggestion(raw["suggestion"]?.string ?? "")
-    case "stream_event":
-      kind = .streamEvent(try decoder.decode(StreamEvent.self, from: data))
-    default:
-      kind = .unknown(type: type)
+  /// Reads the CLI's ISO 8601 dates, with or without fractional seconds.
+  public static func date(_ text: String) -> Date? {
+    for style in [Date.ISO8601FormatStyle(includingFractionalSeconds: true), Date.ISO8601FormatStyle()] {
+      do {
+        return try style.parse(text)
+      } catch {
+        continue
+      }
     }
 
-    return Message(kind: kind, raw: raw)
+    return nil
+  }
+}
+
+extension Message: Decodable {
+  private enum CodingKeys: String, CodingKey {
+    case type, subtype, uuid, timestamp, isReplay, turnOrigin, origin, error, requestedModel, effort, permissionMode, detail, title, suggestion
+    case parentToolUseId = "parent_tool_use_id"
+  }
+
+  /// Decodes a frame or a transcript line. A frame type this library does not know becomes ``Kind/unknown(type:)``.
+  ///
+  /// - Throws: A `DecodingError` when a known type is missing fields it needs.
+  public init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    let type = try container.decodeIfPresent(String.self, forKey: .type) ?? ""
+    let subtype = try container.decodeIfPresent(String.self, forKey: .subtype)
+    var fields: JSONValue?
+
+    switch type {
+    case "system" where subtype == "init":
+      kind = .systemInit(try SystemInit(from: decoder))
+    case "system" where subtype == "task_summary":
+      kind = .taskSummary(try container.decodeIfPresent(String.self, forKey: .detail))
+    case "system" where subtype == "status":
+      kind = .status(try SystemStatus(from: decoder))
+    case "system" where subtype == "session_title_changed":
+      kind = .titleChanged(try container.decodeIfPresent(String.self, forKey: .title) ?? "")
+    case "system":
+      kind = .system(subtype: subtype ?? "")
+      fields = try JSONValue(from: decoder)
+    case "assistant":
+      kind = .assistant(try AssistantMessage(from: decoder))
+    case "user":
+      kind = .user(try UserMessage(from: decoder))
+    case "result":
+      kind = .result(try ResultMessage(from: decoder))
+    case "prompt_suggestion":
+      kind = .promptSuggestion(try container.decodeIfPresent(String.self, forKey: .suggestion) ?? "")
+    case "stream_event":
+      kind = .streamEvent(try StreamEvent(from: decoder))
+    default:
+      kind = .unknown(type: type)
+      fields = try JSONValue(from: decoder)
+    }
+
+    self.fields = fields
+    uuid = try container.decodeIfPresent(String.self, forKey: .uuid)
+    timestamp = try container.decodeIfPresent(String.self, forKey: .timestamp).flatMap(Self.date)
+    parentToolUseId = try container.decodeIfPresent(String.self, forKey: .parentToolUseId)
+    isReplay = try container.decodeIfPresent(Bool.self, forKey: .isReplay) ?? false
+    turnOrigin = try container.decodeIfPresent(String.self, forKey: .turnOrigin)
+    origin = try container.decodeIfPresent(JSONValue.self, forKey: .origin)
+    // Synthetic replies name their error with a string; anything else present still marks the frame as an error.
+    let error = try container.decodeIfPresent(JSONValue.self, forKey: .error)
+    self.error = error.flatMap { $0 == .null ? nil : $0.string ?? "unknown" }
+    requestedModel = try container.decodeIfPresent(String.self, forKey: .requestedModel)
+    effort = try container.decodeIfPresent(String.self, forKey: .effort)
+    permissionMode = try container.decodeIfPresent(PermissionMode.self, forKey: .permissionMode)
   }
 }
 
@@ -139,8 +203,11 @@ public struct Usage: Sendable, Decodable, Hashable {
   public let outputTokens: Int?
   public let cacheCreationInputTokens: Int?
   public let cacheReadInputTokens: Int?
+  /// `standard`, or `fast` for a request fast mode served.
+  public let speed: String?
 
   private enum CodingKeys: String, CodingKey {
+    case speed
     case inputTokens = "input_tokens"
     case outputTokens = "output_tokens"
     case cacheCreationInputTokens = "cache_creation_input_tokens"
@@ -166,20 +233,11 @@ public struct AssistantMessage: Sendable, Decodable {
   }
 
   public let message: Body
-  /// The Agent tool call whose subagent wrote this message; nil for the main conversation.
-  public let parentToolUseId: String?
-
-  private enum CodingKeys: String, CodingKey {
-    case message
-    case parentToolUseId = "parent_tool_use_id"
-  }
 }
 
 /// A user turn: tool results the CLI produced, or a replayed prompt.
 public struct UserMessage: Sendable, Decodable {
   public let content: [ContentBlock]
-  /// The Agent tool call whose subagent this message belongs to; nil for the main conversation.
-  public let parentToolUseId: String?
   /// The tool's structured result, which the CLI keeps beside the text the model sees.
   public let toolUseResult: JSONValue?
   /// Why calls this message answers did not run to their end, by tool_use id, such as `denied` or `interrupted`.
@@ -189,7 +247,6 @@ public struct UserMessage: Sendable, Decodable {
 
   private enum CodingKeys: String, CodingKey {
     case message
-    case parentToolUseId = "parent_tool_use_id"
     case toolUseResult = "tool_use_result"
     case toolResultMeta = "tool_result_meta"
     /// The spellings in the CLI's transcript files. `toolDenialKind` names the line's one tool result.
@@ -202,10 +259,16 @@ public struct UserMessage: Sendable, Decodable {
     case content
   }
 
+  public init(content: [ContentBlock], toolUseResult: JSONValue? = nil, nonExecution: [String: String] = [:], toolMeta: JSONValue? = nil) {
+    self.content = content
+    self.toolUseResult = toolUseResult
+    self.nonExecution = nonExecution
+    self.toolMeta = toolMeta
+  }
+
   public init(from decoder: any Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     let body = try container.nestedContainer(keyedBy: BodyKeys.self, forKey: .message)
-    parentToolUseId = try container.decodeIfPresent(String.self, forKey: .parentToolUseId)
     let liveResult = try container.decodeIfPresent(JSONValue.self, forKey: .toolUseResult)
     toolUseResult = try liveResult ?? container.decodeIfPresent(JSONValue.self, forKey: .savedToolUseResult)
     toolMeta = try liveResult?["_meta"] ?? container.decodeIfPresent(JSONValue.self, forKey: .mcpMeta)?["_meta"]

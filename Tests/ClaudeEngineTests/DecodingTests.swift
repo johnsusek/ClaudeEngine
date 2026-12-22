@@ -17,8 +17,7 @@ struct DecodingTests {
     var deltas = ""
 
     for line in lines {
-      let data = Data(line.utf8)
-      let message = try Message.decode(try JSONDecoder().decode(JSONValue.self, from: data), from: data)
+      let message = try JSONDecoder().decode(Message.self, from: Data(line.utf8))
 
       switch message.kind {
       case .systemInit(let info):
@@ -188,7 +187,27 @@ struct DecodingTests {
     #expect(edit.contains("--restricted"))
   }
 
-  func decode(_ frame: JSONValue) throws -> Message { try Message.decode(frame, from: try frame.encoded()) }
+  func decode(_ frame: JSONValue) throws -> Message { try frame.decode(Message.self) }
+
+  @Test func keepsWholeFrameOnlyForSystemAndUnknown() throws {
+    let reply: JSONValue = ["type": "assistant", "uuid": "u1", "timestamp": "2026-11-20T17:42:40.375Z", "parent_tool_use_id": "t9", "error": "rate_limit", "requestedModel": "opus", "effort": "high",
+                            "message": ["id": "m1", "model": "claude-opus-5-5", "content": [["type": "text", "text": "Hi"]], "usage": ["input_tokens": 3, "speed": "fast"]]]
+    let message = try decode(reply)
+    guard case .assistant(let assistant) = message.kind else { Issue.record("not an assistant frame"); return }
+
+    #expect(message.fields == nil)
+    #expect(message.type == "assistant")
+    #expect(message.uuid == "u1" && message.parentToolUseId == "t9" && message.error == "rate_limit")
+    #expect(message.requestedModel == "opus" && message.effort == "high")
+    #expect(message.timestamp == Message.date("2026-11-20T17:42:40.375Z"))
+    #expect(assistant.message.usage?.speed == "fast")
+
+    let retry: JSONValue = ["type": "system", "subtype": "api_retry", "attempt": 2, "error": ["message": "Connection error."]]
+    #expect(try decode(retry).fields?["attempt"]?.int == 2)
+    #expect(try decode(retry).error == "unknown")
+    #expect(try decode(["type": "pr-link", "url": "https://example.com/pr/1"]).fields?["url"]?.string == "https://example.com/pr/1")
+    #expect(try decode(["type": "user", "isReplay": true, "turnOrigin": "peer", "message": ["content": "Hi"]]).isReplay)
+  }
 
   @Test func liveKindsAndMeta() throws {
     let frame: JSONValue = ["type": "user", "parent_tool_use_id": nil, "message": ["content": [["type": "tool_result", "tool_use_id": "t1", "content": "Opened.", "is_error": false]]],

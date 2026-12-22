@@ -62,7 +62,7 @@ extension SessionTests {
 extension SessionTests {
   func hostReply(_ event: SessionEvent) -> JSONValue? {
     guard case .message(let message) = event, case .system("host_reply") = message.kind else { return nil }
-    return message.raw["reply"]
+    return message.fields?["reply"]
   }
 
   @Test func elicitationHandlerAnswersForm() async throws {

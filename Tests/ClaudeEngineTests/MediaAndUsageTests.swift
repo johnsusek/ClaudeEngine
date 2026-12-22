@@ -6,7 +6,7 @@ struct MediaTests {
   @Test func toolResultImagesDecode() throws {
     let png = Data([0x89, 0x50, 0x4E, 0x47])
     let frame: JSONValue = ["type": "user", "message": ["content": [["type": "tool_result", "tool_use_id": "t1", "content": [["type": "text", "text": "Read image"], ["type": "image", "source": ["type": "base64", "media_type": "image/png", "data": .string(png.base64EncodedString())]]]]]]]
-    let message = try Message.decode(frame, from: try frame.encoded())
+    let message = try frame.decode(Message.self)
     guard case .user(let user) = message.kind, case .toolResult(_, let content, false) = user.content.first else {
       Issue.record("expected a tool result")
       return
@@ -40,7 +40,7 @@ extension SessionTests {
 
     let blocks = await waitFor(&events) { event -> JSONValue? in
       guard case .message(let message) = event, case .system("attachments") = message.kind else { return nil }
-      return message.raw["blocks"]
+      return message.fields?["blocks"]
     }
 
     #expect(blocks == [
@@ -58,7 +58,7 @@ extension SessionTests {
 
     let initiator = await waitFor(&events) { event -> JSONValue? in
       guard case .message(let message) = event, case .system("initiator") = message.kind else { return nil }
-      return message.raw["initiator"]
+      return message.fields?["initiator"]
     }
 
     #expect(initiator == "quit-auto-resume")

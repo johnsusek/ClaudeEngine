@@ -12,7 +12,7 @@ ClaudeEngine runs the `claude` CLI as one long-lived process per conversation an
 
 - ``ClaudeSession`` runs one `claude` process per conversation. It sends prompts, changes the model, effort and permission mode mid-session, and passes permission requests, plan approvals and questions to a handler you supply.
 - ``HostServer`` runs MCP tools inside your app, so the model can call into it without a separate server process.
-- ``Message`` decodes every stream-json frame and transcript line into typed content blocks, keeping the raw JSON for anything newer than the library.
+- ``Message`` decodes every stream-json frame and transcript line into typed content blocks, keeping the JSON of `system` frames and of anything newer than the library.
 
 ## Topics
 

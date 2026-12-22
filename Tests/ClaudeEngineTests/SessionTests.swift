@@ -222,7 +222,7 @@ struct SessionTests {
     let reply = await waitFor(&events) { event -> JSONValue? in
       if case .unhandledControlRequest(let frame) = event { unhandled = frame }
       guard case .message(let message) = event, case .system("host_reply") = message.kind else { return nil }
-      return message.raw["reply"]
+      return message.fields?["reply"]
     }
 
     #expect(unhandled?["request"]?["subtype"] == "mystery")
