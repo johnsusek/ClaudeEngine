@@ -238,7 +238,8 @@ public struct AssistantMessage: Sendable, Decodable {
 /// A user turn: tool results the CLI produced, or a replayed prompt.
 public struct UserMessage: Sendable, Decodable {
   public let content: [ContentBlock]
-  /// The tool's structured result, which the CLI keeps beside the text the model sees.
+  /// The tool's structured result, which the CLI keeps beside the text the model sees. Base64 image and document bytes are left
+  /// out, since ``content`` already holds them decoded.
   public let toolUseResult: JSONValue?
   /// Why calls this message answers did not run to their end, by tool_use id, such as `denied` or `interrupted`.
   public let nonExecution: [String: String]
@@ -270,7 +271,7 @@ public struct UserMessage: Sendable, Decodable {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     let body = try container.nestedContainer(keyedBy: BodyKeys.self, forKey: .message)
     let liveResult = try container.decodeIfPresent(JSONValue.self, forKey: .toolUseResult)
-    toolUseResult = try liveResult ?? container.decodeIfPresent(JSONValue.self, forKey: .savedToolUseResult)
+    toolUseResult = try (liveResult ?? container.decodeIfPresent(JSONValue.self, forKey: .savedToolUseResult))?.withoutMediaBytes
     toolMeta = try liveResult?["_meta"] ?? container.decodeIfPresent(JSONValue.self, forKey: .mcpMeta)?["_meta"]
 
     if let text = try? body.decode(String.self, forKey: .content) {
@@ -319,5 +320,21 @@ public struct ResultMessage: Sendable, Decodable {
     case durationMs = "duration_ms"
     case durationApiMs = "duration_api_ms"
     case totalCostUsd = "total_cost_usd"
+  }
+}
+
+private extension JSONValue {
+  /// The value without base64 media: a content block's `source.data` and the `base64` of a file Read returned as an image.
+  var withoutMediaBytes: JSONValue {
+    switch self {
+    case .array(let values):
+      return .array(values.map(\.withoutMediaBytes))
+    case .object(var fields):
+      fields["base64"] = nil
+      if fields["type"]?.string == "base64" { fields["data"] = nil }
+      return .object(fields.mapValues(\.withoutMediaBytes))
+    default:
+      return self
+    }
   }
 }

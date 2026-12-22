@@ -219,6 +219,16 @@ struct DecodingTests {
     #expect(user.toolMeta?["theseus/address"]?.string == "http://localhost:5173/")
   }
 
+  @Test func toolUseResultLeavesOutMediaBytes() throws {
+    let frame: JSONValue = ["type": "user", "message": ["content": [["type": "tool_result", "tool_use_id": "t1", "content": "ok"]]],
+                            "toolUseResult": [["type": "image", "source": ["type": "base64", "media_type": "image/png", "data": "AAAA"]], ["type": "text", "text": "shot"]]]
+    let read: JSONValue = ["type": "user", "message": ["content": [["type": "tool_result", "tool_use_id": "t2", "content": "ok"]]], "toolUseResult": ["type": "image", "file": ["base64": "AAAA", "type": "image/png"]]]
+    guard case .user(let user) = try decode(frame).kind, case .user(let image) = try decode(read).kind else { Issue.record("not user frames"); return }
+
+    #expect(user.toolUseResult == [["type": "image", "source": ["type": "base64", "media_type": "image/png"]], ["type": "text", "text": "shot"]])
+    #expect(image.toolUseResult == ["type": "image", "file": ["type": "image/png"]])
+  }
+
   @Test func savedKindsAndMeta() throws {
     let frame: JSONValue = ["type": "user", "message": ["content": [["type": "tool_result", "tool_use_id": "t1", "content": "Opened."]]], "toolDenialKind": "interrupted", "mcpMeta": ["_meta": ["theseus/address": "http://localhost:5173/"]]]
     guard case .user(let user) = try decode(frame).kind else { Issue.record("not a user frame"); return }
