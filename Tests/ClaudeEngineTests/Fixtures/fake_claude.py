@@ -87,6 +87,8 @@ def control(request_id, request):
     success(request_id, {})
   elif subtype == "interrupt":
     success(request_id, {"still_queued": ["q-1"]})
+  elif subtype == "cancel_async_message":
+    success(request_id, {"cancelled": request["message_uuid"] == "q-1"})
   elif subtype == "mcp_toggle" and request["serverName"] != "files":
     error(request_id, "Server not found: " + request["serverName"])
   elif subtype == "mcp_set_servers":

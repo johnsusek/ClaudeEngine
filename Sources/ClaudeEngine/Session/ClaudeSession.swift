@@ -242,6 +242,14 @@ public actor ClaudeSession {
     return try decode(InterruptReceipt.self, from: try await request("interrupt", fields), subtype: "interrupt")
   }
 
+  /// Takes a message queued behind the running turn back out of the CLI's queue.
+  ///
+  /// - Parameter uuid: The uuid the message was sent with.
+  /// - Returns: False when the turn has already taken the message in.
+  public func cancelQueued(_ uuid: String) async throws -> Bool {
+    try await request("cancel_async_message", ["message_uuid": .string(uuid)])["cancelled"]?.bool == true
+  }
+
   /// Switches the model for later requests.
   ///
   /// - Parameter model: An alias such as `opus` or a model id. Nil returns to the session's default model.

@@ -190,6 +190,8 @@ struct SessionTests {
     #expect(try await servers == [McpServerStatus(name: "files", status: "connected", error: nil, scope: nil, source: nil, tools: nil)])
     #expect(try await usage.totalTokens == 120)
     #expect(try await session.interrupt().stillQueued == ["q-1"])
+    #expect(try await session.cancelQueued("q-1"))
+    #expect(try await !session.cancelQueued("q-2"))
     try await session.setModel("opus")
     try await session.setMaxThinkingTokens(nil)
     try await session.setPermissionMode(.plan)

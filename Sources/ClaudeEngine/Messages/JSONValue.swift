@@ -30,6 +30,15 @@ public enum JSONValue: Sendable, Hashable {
   public var array: [JSONValue]? { if case .array(let value) = self { value } else { nil } }
   public var object: [String: JSONValue]? { if case .object(let value) = self { value } else { nil } }
 
+  /// Reads a required string argument from a tool's arguments object, such as one step of a batch.
+  ///
+  /// - Parameter key: The argument name.
+  /// - Throws: ``EngineError/missingArgument(_:)`` when the argument is missing or not a string.
+  public func string(_ key: String) throws -> String {
+    guard let value = self[key]?.string else { throw EngineError.missingArgument(key) }
+    return value
+  }
+
   /// Parses JSON text. It is several times faster than decoding through `JSONDecoder`,
   /// whose `Codable` path has to try each kind of value in turn.
   ///

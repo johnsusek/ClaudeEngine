@@ -149,8 +149,5 @@ public struct HostToolCall: Sendable {
   ///
   /// - Parameter key: The argument name.
   /// - Throws: ``EngineError/missingArgument(_:)`` when the argument is missing or not a string, which reaches the model as a failed call.
-  public func string(_ key: String) throws -> String {
-    guard let value = arguments[key]?.string else { throw EngineError.missingArgument(key) }
-    return value
-  }
+  public func string(_ key: String) throws -> String { try arguments.string(key) }
 }
