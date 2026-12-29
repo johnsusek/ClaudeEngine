@@ -53,14 +53,15 @@ extension ContentBlock: Decodable {
     case "redacted_thinking":
       self = .redactedThinking(try container.decode(String.self, forKey: .data))
     case "tool_use":
-      self = .toolUse(id: try container.decode(String.self, forKey: .id), name: try container.decode(String.self, forKey: .name), input: try container.decodeIfPresent(JSONValue.self, forKey: .input) ?? [:])
+      self = .toolUse(id: try container.decode(String.self, forKey: .id), name: try container.decode(String.self, forKey: .name), input: try container.decodeShownValue(forKey: .input) ?? [:])
     case "tool_result":
+      try decoder.checkDepth()
       let content: [ContentBlock]
 
-      if let text = try? container.decode(String.self, forKey: .content) {
-        content = [.text(text)]
-      } else {
-        content = try container.decodeIfPresent([ContentBlock].self, forKey: .content) ?? []
+      do {
+        content = try container.decodeIfPresent(String.self, forKey: .content).map { [.text($0)] } ?? []
+      } catch DecodingError.typeMismatch {
+        content = try container.decode([ContentBlock].self, forKey: .content)
       }
 
       self = .toolResult(toolUseId: try container.decode(String.self, forKey: .toolUseId), content: content, isError: try container.decodeIfPresent(Bool.self, forKey: .isError) ?? false)

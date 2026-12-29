@@ -91,6 +91,7 @@ struct DecodingTests {
 
     #expect(request.suggestions == [.unknown(unmodeled), .unknown("not an object")])
     #expect(try PermissionRequest(requestId: "perm-2", request: ["tool_name": "Bash", "permission_suggestions": nil]).suggestions.isEmpty)
+    #expect(try PermissionRequest(requestId: "perm-3", request: ["tool_name": "Bash", "permission_suggestions": "not a list"]).suggestions.isEmpty)
   }
 
   @Test func locateReadsPathBetweenShellNoise() async throws {

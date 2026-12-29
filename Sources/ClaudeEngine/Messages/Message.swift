@@ -270,13 +270,13 @@ public struct UserMessage: Sendable, Decodable {
   public init(from decoder: any Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     let body = try container.nestedContainer(keyedBy: BodyKeys.self, forKey: .message)
-    let liveResult = try container.decodeIfPresent(JSONValue.self, forKey: .toolUseResult)
-    toolUseResult = try (liveResult ?? container.decodeIfPresent(JSONValue.self, forKey: .savedToolUseResult))?.withoutMediaBytes
-    toolMeta = try liveResult?["_meta"] ?? container.decodeIfPresent(JSONValue.self, forKey: .mcpMeta)?["_meta"]
+    let liveResult = try container.decodeShownValue(forKey: .toolUseResult)
+    toolUseResult = try (liveResult ?? container.decodeShownValue(forKey: .savedToolUseResult))?.withoutMediaBytes
+    toolMeta = try liveResult?["_meta"] ?? container.decodeShownValue(forKey: .mcpMeta)?["_meta"]
 
-    if let text = try? body.decode(String.self, forKey: .content) {
-      content = [.text(text)]
-    } else {
+    do {
+      content = [.text(try body.decode(String.self, forKey: .content))]
+    } catch DecodingError.typeMismatch {
       content = try body.decode([ContentBlock].self, forKey: .content)
     }
 

@@ -78,6 +78,8 @@ public actor ClaudeSession {
   public private(set) var systemInit: SystemInit?
   /// How the process ended; nil while it runs.
   public private(set) var exit: ProcessExit?
+  /// `exit` as the error requests fail with.
+  private var exitError: EngineError?
   /// The CLI's last reported state.
   public private(set) var state = SessionState.idle
   /// Permission prompts the handler has not answered yet, oldest first.
@@ -94,6 +96,8 @@ public actor ClaudeSession {
   private let elicitationHandler: ElicitationHandler?
   private let hostServers: [HostServer]
   private var transport: Transport?
+  /// Locates and launches the CLI; nil before `start()` and once `transport` is set. `close()` cancels it.
+  private(set) var launching: Task<Void, any Error>?
   private var started = false
   /// Set by `close()`, so a `start()` still locating or launching the CLI stops instead of leaving it running.
   private var isClosing = false
@@ -104,8 +108,15 @@ public actor ClaudeSession {
   /// Ids of control requests this session answered; `--replay-user-messages` echoes each answer back once.
   private var answered: Set<String> = []
   private var pending: [String: PendingRequest] = [:]
-  /// Handler tasks answering CLI requests, by request id.
-  private var hostTasks: [String: Task<Void, Never>] = [:]
+  /// A handler answering a CLI request. For a host server's message, `server` and `messageId` name it in MCP's terms.
+  private struct HostTask {
+    let task: Task<Void, Never>
+    var server: String?
+    var messageId: JSONValue?
+  }
+
+  /// Handlers answering CLI requests, by request id.
+  private var hostTasks: [String: HostTask] = [:]
   private var pendingPermissionRequests: [String: PermissionRequest] = [:]
   private var permissionOrder: [String] = []
   private struct HostApproval {
@@ -135,6 +146,8 @@ public actor ClaudeSession {
   }
 
   deinit {
+    for host in hostTasks.values { host.task.cancel() }
+
     if let transport {
       transport.terminate()
       eventSink.yield(.exited(ProcessExit(code: nil, signal: nil, failure: "The session was deallocated.", stderr: stderrTail.joined(separator: "\n"))))
@@ -154,32 +167,14 @@ public actor ClaudeSession {
   public func start() async throws -> InitializeInfo {
     guard !started else { throw EngineError.alreadyStarted }
     started = true
+    let launch = Task { try await launch() }
+    launching = launch
 
-    var installation = options.installation
-
-    if installation == nil {
-      do {
-        installation = try await ClaudeInstallation.locate()
-      } catch {
-        processExited(status: nil, error: error)
-        throw error
-      }
+    try await withTaskCancellationHandler {
+      try await launch.value
+    } onCancel: {
+      launch.cancel()
     }
-
-    guard let installation, !isClosing else {
-      processExited(status: nil, error: EngineError.notRunning)
-      throw EngineError.notRunning
-    }
-
-    transport = try await Transport.launch(
-      executable: installation.executable,
-      arguments: launchArguments,
-      environment: options.environment(searchPath: installation.searchPath),
-      workingDirectory: options.workingDirectory,
-      onLine: { [weak self] line in await self?.receive(line) },
-      onStderr: { [weak self] line in await self?.receiveStderr(line) },
-      onExit: { [weak self] status, error in await self?.processExited(status: status, error: error) }
-    )
 
     if isClosing {
       await close()
@@ -195,10 +190,47 @@ public actor ClaudeSession {
       if commandChanges == changes { commands = info.commands }
 
       return info
+    } catch EngineError.notRunning where !isClosing {
+      // The CLI's output ended before the handshake went out, so how it exited is the reason.
+      await close()
+      throw exitError ?? EngineError.notRunning
     } catch {
       transport?.terminate()
       throw error
     }
+  }
+
+  private func launch() async throws {
+    defer { launching = nil }
+    var installation = options.installation
+
+    if installation == nil {
+      do {
+        installation = try await ClaudeInstallation.locate()
+      } catch {
+        let failure = isClosing ? EngineError.notRunning : error
+        processExited(status: nil, error: failure)
+        throw failure
+      }
+    }
+
+    guard let installation, !isClosing else {
+      processExited(status: nil, error: EngineError.notRunning)
+      throw EngineError.notRunning
+    }
+
+    let launched = try await Transport.launch(
+      executable: installation.executable,
+      arguments: launchArguments,
+      environment: options.environment(searchPath: installation.searchPath),
+      workingDirectory: options.workingDirectory,
+      onLine: { [weak self] line in await self?.receive(line) },
+      onStderr: { [weak self] line in await self?.receiveStderr(line) },
+      onExit: { [weak self] status, error in await self?.processExited(status: status, error: error) }
+    )
+
+    // A process that died at once can report its exit before this runs.
+    if exit == nil { transport = launched }
   }
 
   /// Host tools that do not ask permission join the allowed tools, so the CLI runs them without a prompt.
@@ -452,8 +484,12 @@ public actor ClaudeSession {
         guard !Task.isCancelled else { return continuation.resume(throwing: CancellationError()) }
 
         let timeoutTask = Task { [weak self] in
-          try? await Task.sleep(for: timeout)
-          guard !Task.isCancelled else { return }
+          do {
+            try await Task.sleep(for: timeout)
+          } catch {
+            return
+          }
+
           await self?.abandon(requestId, with: EngineError.timeout(subtype: subtype))
         }
         pending[requestId] = PendingRequest(subtype: subtype, continuation: continuation, timeout: timeoutTask)
@@ -477,17 +513,28 @@ public actor ClaudeSession {
     fail(requestId, with: error)
   }
 
-  /// Closes stdin and waits for the CLI to exit.
+  /// Closes stdin and waits for the CLI to exit. A ``start()`` still launching it stops and throws ``EngineError/notRunning``.
   ///
   /// - Parameter timeout: How long to wait before terminating the process.
   public func close(timeout: Duration = .seconds(10)) async {
     isClosing = true
+
+    if let launching {
+      launching.cancel()
+      // `start()` reports a failed launch.
+      _ = await launching.result
+    }
+
     guard let transport else { return }
     transport.finishInput()
 
     let watchdog = Task {
-      try? await Task.sleep(for: timeout)
-      guard !Task.isCancelled else { return }
+      do {
+        try await Task.sleep(for: timeout)
+      } catch {
+        return
+      }
+
       transport.terminate()
     }
 
@@ -503,21 +550,20 @@ public actor ClaudeSession {
       return
     } catch {
       // A frame with a lone surrogate would otherwise be lost, leaving its tool call running or its control request unanswered.
-      if let repaired = JSONValue.repairingLoneSurrogates(line) {
-        do {
-          route(try JSONDecoder().decode(InboundFrame.self, from: repaired), line: repaired)
-          return
-        } catch {}
-      }
+      guard let repaired = JSONValue.repairingLoneSurrogates(line) else { return reject(line, error) }
 
-      reject(line, error)
+      do {
+        route(try JSONDecoder().decode(InboundFrame.self, from: repaired), line: repaired)
+      } catch {
+        reject(repaired, error)
+      }
     }
   }
 
   private func route(_ frame: InboundFrame, line: Data) {
     switch frame {
     case .controlResponse(let frame): resolve(frame["response"] ?? .null, frame: line)
-    case .controlRequest(let frame): handleControlRequest(frame)
+    case .controlRequest(let frame): handleControlRequest(frame, line: line)
     case .controlCancel(let requestId): withdraw(requestId)
     case .message(let message): deliver(message)
     }
@@ -525,6 +571,8 @@ public actor ClaudeSession {
 
   /// Reports a line that did not decode. One that is JSON still reaches the host, as a message of unknown type.
   private func reject(_ line: Data, _ error: any Error) {
+    if let cut = JSONValue.cuttingDeepValues(line) { return refuse(line, cut: cut) }
+
     let frame: JSONValue
 
     do {
@@ -537,6 +585,29 @@ public actor ClaudeSession {
     let type = frame["type"]?.string ?? ""
     eventSink.yield(.protocolError("Could not decode \(type): \(error)", frame: String(decoding: line, as: UTF8.self)))
     eventSink.yield(.message(Message(kind: .unknown(type: type), fields: frame)))
+  }
+
+  /// Reports a line nested too deep to read, and settles the control request it belongs to, which would otherwise wait for it.
+  /// A message still reaches the host, without the values nested too deep.
+  private func refuse(_ line: Data, cut: Data) {
+    let error = JSONValue.TooDeep()
+
+    do {
+      let envelope = try JSONDecoder().decode(ControlEnvelope.self, from: cut)
+      let replyId = envelope.type == "control_response" ? envelope.response?.requestId : nil
+
+      if let replyId, abandoned.remove(replyId) != nil || answered.remove(replyId) != nil { return }
+
+      eventSink.yield(.protocolError(error.localizedDescription, frame: String(decoding: line, as: UTF8.self)))
+
+      if let replyId { fail(replyId, with: EngineError.invalidResponse(error.localizedDescription)) }
+
+      if envelope.type == "control_request", let requestId = envelope.requestId { reply(to: requestId, error: error.localizedDescription) }
+
+      if !["control_request", "control_response"].contains(envelope.type) { deliver(try JSONDecoder().decode(Message.self, from: cut)) }
+    } catch {
+      reject(cut, error)
+    }
   }
 
   private func deliver(_ message: Message) {
@@ -584,9 +655,9 @@ public actor ClaudeSession {
     entry.continuation.resume(throwing: error)
   }
 
-  private func handleControlRequest(_ frame: JSONValue) {
+  private func handleControlRequest(_ frame: JSONValue, line: Data) {
     guard let requestId = frame["request_id"]?.string, let request = frame["request"] else {
-      eventSink.yield(.protocolError("control_request without request_id", frame: (try? String(decoding: frame.encoded(), as: UTF8.self)) ?? ""))
+      eventSink.yield(.protocolError("control_request without request_id", frame: String(decoding: line, as: UTF8.self)))
       return
     }
 
@@ -594,8 +665,13 @@ public actor ClaudeSession {
 
     switch subtype {
     case "can_use_tool" where permissionHandler != nil:
-      guard let permissionHandler, let permission = try? PermissionRequest(requestId: requestId, request: request) else {
-        reply(to: requestId, error: "Malformed can_use_tool request")
+      guard let permissionHandler else { return }
+      let permission: PermissionRequest
+
+      do {
+        permission = try PermissionRequest(requestId: requestId, request: request)
+      } catch {
+        reply(to: requestId, error: error.localizedDescription)
         eventSink.yield(.unhandledControlRequest(frame))
         return
       }
@@ -605,17 +681,16 @@ public actor ClaudeSession {
       do {
         try tool?.check?(permission.input)
       } catch {
-        // A denial's reply always encodes.
-        reply(to: requestId, payload: (try? PermissionDecision.deny(message: error.localizedDescription).json(for: permission)) ?? [:])
+        reply(to: requestId, with: Result { try PermissionDecision.deny(message: error.localizedDescription).json(for: permission) })
         return
       }
 
       pendingPermissionRequests[requestId] = permission
       permissionOrder.append(requestId)
-      hostTasks[requestId] = Task { [weak self] in
+      hostTasks[requestId] = HostTask(task: Task { [weak self] in
         let decision = await permissionHandler(permission)
         await self?.finishPermission(permission, with: decision, forHostTool: tool != nil)
-      }
+      })
     case "elicitation":
       let elicitation = ElicitationRequest(requestId: requestId, request: request)
 
@@ -625,10 +700,10 @@ public actor ClaudeSession {
         return
       }
 
-      hostTasks[requestId] = Task { [weak self] in
+      hostTasks[requestId] = HostTask(task: Task { [weak self] in
         let response = await elicitationHandler(elicitation)
         await self?.finishHostRequest(requestId, with: .success(response.json))
-      }
+      })
     case "mcp_message":
       guard let server = hostServers.first(where: { $0.name == request["server_name"]?.string }), let message = request["message"] else {
         reply(to: requestId, error: "Unknown host server: \(request["server_name"]?.string ?? "")")
@@ -636,11 +711,14 @@ public actor ClaudeSession {
         return
       }
 
+      if message["method"]?.string == "notifications/cancelled" { cancelHostCall(message["params"]?["requestId"], on: server) }
+
       let wasAllowed = consumeApproval(for: message, on: server)
-      hostTasks[requestId] = Task { [weak self] in
+      let task = Task { [weak self] in
         let response = await server.answer(message, wasAllowed: wasAllowed)
         await self?.finishHostRequest(requestId, with: .success(["mcp_response": response]))
       }
+      hostTasks[requestId] = HostTask(task: task, server: server.name, messageId: message["id"])
     case "request_user_dialog":
       // Sent only for dialog kinds the host declared, and this engine declares none; an answer would be discarded.
       eventSink.yield(.unhandledControlRequest(frame))
@@ -653,14 +731,24 @@ public actor ClaudeSession {
   private func finishPermission(_ permission: PermissionRequest, with decision: PermissionDecision, forHostTool: Bool) {
     guard pendingPermissionRequests[permission.requestId] != nil else { return }
 
-    let result = Result { try decision.json(for: permission) }
+    let result = Result {
+      let reply = try decision.json(for: permission)
 
-    if forHostTool, case .success = result, case .allow(let updatedInput, _) = decision, let toolUseId = permission.toolUseId,
-       let input = try? (updatedInput ?? permission.input).encoded() {
-      allowedHostCalls[toolUseId] = HostApproval(requestId: permission.requestId, toolName: permission.toolName, input: input)
+      if forHostTool, case .allow(let updatedInput, _) = decision, let toolUseId = permission.toolUseId {
+        allowedHostCalls[toolUseId] = HostApproval(requestId: permission.requestId, toolName: permission.toolName, input: try (updatedInput ?? permission.input).encoded())
+      }
+
+      return reply
     }
-
     finishHostRequest(permission.requestId, with: result)
+  }
+
+  /// Stops the handler of a call the CLI's MCP client gave up on. The call's control request is still answered once the handler returns.
+  private func cancelHostCall(_ messageId: JSONValue?, on server: HostServer) {
+    guard let messageId, let (requestId, host) = hostTasks.first(where: { $0.value.server == server.name && $0.value.messageId == messageId }), !host.task.isCancelled else { return }
+
+    host.task.cancel()
+    eventSink.yield(.requestWithdrawn(requestId: requestId))
   }
 
   private func consumeApproval(for message: JSONValue, on server: HostServer) -> Bool {
@@ -668,7 +756,12 @@ public actor ClaudeSession {
           let toolUseId = params["_meta"]?["claudecode/toolUseId"]?.string, let name = params["name"]?.string,
           let approval = allowedHostCalls.removeValue(forKey: toolUseId) else { return false }
 
-    return approval.toolName == "mcp__\(server.name)__\(name)" && approval.input == (try? (params["arguments"] ?? [:]).encoded())
+    do {
+      return try approval.toolName == "mcp__\(server.name)__\(name)" && approval.input == (params["arguments"] ?? [:]).encoded()
+    } catch {
+      log.error("Arguments of \(name, privacy: .public) not compared with the approved ones: \(error.localizedDescription, privacy: .public)")
+      return false
+    }
   }
 
   /// The host tool a permission request is for, by its `mcp__<server>__<tool>` name.
@@ -683,7 +776,10 @@ public actor ClaudeSession {
   private func finishHostRequest(_ requestId: String, with result: Result<JSONValue, any Error>) {
     guard hostTasks.removeValue(forKey: requestId) != nil else { return }
     forgetPermission(requestId)
+    reply(to: requestId, with: result)
+  }
 
+  private func reply(to requestId: String, with result: Result<JSONValue, any Error>) {
     switch result {
     case .success(let payload): reply(to: requestId, payload: payload)
     case .failure(let error): reply(to: requestId, error: error.localizedDescription)
@@ -694,10 +790,13 @@ public actor ClaudeSession {
     guard let requestId else { return }
 
     allowedHostCalls = allowedHostCalls.filter { $0.value.requestId != requestId }
-    guard let task = hostTasks.removeValue(forKey: requestId) else { return }
+    guard let host = hostTasks.removeValue(forKey: requestId) else { return }
 
-    task.cancel()
     forgetPermission(requestId)
+    // `cancelHostCall` already reported a cancelled one.
+    guard !host.task.isCancelled else { return }
+
+    host.task.cancel()
     eventSink.yield(.requestWithdrawn(requestId: requestId))
   }
 
@@ -743,6 +842,7 @@ public actor ClaudeSession {
 
     exit = processExit
     let failure = EngineError.processExited(code: processExit.code ?? processExit.signal ?? -1, signaled: processExit.signal != nil, stderr: processExit.failure ?? stderr)
+    exitError = failure
 
     for entry in pending.values {
       entry.timeout.cancel()
@@ -751,7 +851,7 @@ public actor ClaudeSession {
 
     pending.removeAll()
 
-    for task in hostTasks.values { task.cancel() }
+    for host in hostTasks.values { host.task.cancel() }
 
     hostTasks.removeAll()
     allowedHostCalls.removeAll()
@@ -773,6 +873,26 @@ public actor ClaudeSession {
     } catch {
       throw EngineError.invalidResponse("\(subtype): \(error)")
     }
+  }
+}
+
+/// The ids of a control frame whose contents cannot be read.
+private struct ControlEnvelope: Decodable {
+  struct Response: Decodable {
+    let requestId: String?
+
+    private enum CodingKeys: String, CodingKey {
+      case requestId = "request_id"
+    }
+  }
+
+  let type: String?
+  let requestId: String?
+  let response: Response?
+
+  private enum CodingKeys: String, CodingKey {
+    case type, response
+    case requestId = "request_id"
   }
 }
 

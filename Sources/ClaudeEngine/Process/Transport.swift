@@ -34,11 +34,19 @@ final class Transport: Sendable {
 
           try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask {
-              // Write failures mean the process is gone; stdout closing reports the exit.
-              for await frame in outboxStream {
-                guard (try? await writer.write(Array(frame))) != nil else { break }
+              do {
+                for await frame in outboxStream { _ = try await writer.write(Array(frame)) }
+              } catch {
+                // Later sends throw instead of queueing for a stdin nobody reads; stdout closing reports the exit.
+                outbox.finish()
+                log.error("Writing to claude's stdin failed: \(String(describing: error), privacy: .public)")
               }
-              try? await writer.finish()
+
+              do {
+                try await writer.finish()
+              } catch {
+                log.error("Closing claude's stdin failed: \(String(describing: error), privacy: .public)")
+              }
             }
 
             group.addTask {
@@ -77,7 +85,7 @@ final class Transport: Sendable {
     return Transport(outbox: outbox, runTask: runTask)
   }
 
-  /// Throws `notRunning` once stdin is closed or the process is gone.
+  /// Throws `notRunning` once stdin is closed, a write to it failed or the process is gone.
   func send(_ frame: JSONValue) throws {
     guard case .enqueued = outbox.yield(try frame.encoded() + [0x0A]) else { throw EngineError.notRunning }
   }

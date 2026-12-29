@@ -181,19 +181,10 @@ public struct PermissionRequest: Sendable {
     return FileChange(path: path, original: original, proposed: original.replacingCharacters(in: range, with: newString))
   }
 
-  /// The script and its declared name when the tool is Workflow.
+  /// The script when the tool is Workflow, with the name and description the call gives beside it.
   public var workflow: WorkflowProposal? {
     guard toolName == "Workflow" else { return nil }
-    let script = input["script"]?.string ?? ""
-
-    func metaField(_ field: String) -> String? {
-      guard let range = script.range(of: #"\b"# + field + #"\s*:\s*['"`][^'"`]*"#, options: .regularExpression) else { return nil }
-      let match = script[range]
-      guard let quote = match.firstIndex(where: { "'\"`".contains($0) }) else { return nil }
-      return String(match[match.index(after: quote)...])
-    }
-
-    return WorkflowProposal(script: script, name: input["name"]?.string ?? metaField("name"), description: input["description"]?.string ?? metaField("description"))
+    return WorkflowProposal(script: input["script"]?.string ?? "", name: input["name"]?.string, description: input["description"]?.string)
   }
 
   /// The proposed plan when the tool is ExitPlanMode.
@@ -226,8 +217,14 @@ public struct PermissionRequest: Sendable {
     decisionReason = request["decision_reason"]?.string
     blockedPath = request["blocked_path"]?.string
     requiresUserInteraction = request["requires_user_interaction"]?.bool ?? false
-    suggestions = (try? request["permission_suggestions"]?.decode([PermissionUpdate].self)) ?? []
     raw = request
+
+    do {
+      suggestions = try request["permission_suggestions"]?.decode([PermissionUpdate]?.self).flatMap { $0 } ?? []
+    } catch {
+      log.error("Permission suggestions for \(toolName, privacy: .public) not read: \(error.localizedDescription, privacy: .public)")
+      suggestions = []
+    }
   }
 
   /// A request a host tool raises itself, for a call the CLI ran without asking. Show it through the same UI as your ``PermissionHandler``.
@@ -280,7 +277,7 @@ public struct FileChange: Sendable, Hashable {
   public let proposed: String
 }
 
-/// A Workflow tool call: the script and the name and description it declares in `meta`.
+/// A Workflow tool call. The name and description are the call's own arguments; those a script declares in its `meta` stay in ``script``.
 public struct WorkflowProposal: Sendable, Hashable {
   public let script: String
   public let name: String?

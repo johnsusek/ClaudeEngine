@@ -227,7 +227,8 @@ public struct PlanUsage: Sendable, Decodable {
     session = try container.decode(SessionTotals.self, forKey: .session)
     subscriptionType = try container.decodeIfPresent(String.self, forKey: .subscriptionType)
     rateLimitsAvailable = try container.decodeIfPresent(Bool.self, forKey: .rateLimitsAvailable) ?? false
-    let rateLimits = try? container.nestedContainer(keyedBy: RateLimitKeys.self, forKey: .rateLimits)
+    let hasRateLimits = try container.contains(.rateLimits) && !container.decodeNil(forKey: .rateLimits)
+    let rateLimits = hasRateLimits ? try container.nestedContainer(keyedBy: RateLimitKeys.self, forKey: .rateLimits) : nil
     limits = try rateLimits?.decodeIfPresent([Limit].self, forKey: .limits) ?? []
     credits = Self.credits(spend: try rateLimits?.decodeIfPresent(JSONValue.self, forKey: .spend), extra: try rateLimits?.decodeIfPresent(JSONValue.self, forKey: .extraUsage))
   }

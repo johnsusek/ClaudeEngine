@@ -178,6 +178,62 @@ extension SessionTests {
     await session.close()
   }
 
+  @Test func mcpCancelStopsTheHandlerAndStillAnswers() async throws {
+    let cancelled = Recorder<Bool>()
+    let server = HostServer(name: "app", tools: [HostTool(name: "slow", description: "Waits.") { _ in
+      do {
+        try await Task.sleep(for: .seconds(30))
+      } catch {
+        await cancelled.set(true)
+      }
+
+      return "stopped"
+    }])
+    let session = try makeSession(hostServers: [server])
+    var events = session.events.makeAsyncIterator()
+    try await session.start()
+    try await session.send("host-mcp-cancel")
+    var withdrawn: String?
+
+    let reply = await waitFor(&events) { event -> JSONValue? in
+      if case .requestWithdrawn(let requestId) = event { withdrawn = requestId }
+      return hostReply("mcp-slow")(event)
+    }
+
+    #expect(withdrawn == "mcp-slow")
+    #expect(await cancelled.value == true)
+    #expect(reply?["response"]?["mcp_response"]?["id"] == 3)
+    await session.close()
+  }
+
+  @Test func aCallCancelledTwiceIsWithdrawnOnce() async throws {
+    let server = HostServer(name: "app", tools: [HostTool(name: "slow", description: "Waits.") { _ in
+      // Outlives its cancellation, so the later cancels still find the call.
+      await Task.detached {
+        do {
+          try await Task.sleep(for: .seconds(1))
+        } catch {
+          Issue.record(error)
+        }
+      }.value
+
+      return "late"
+    }])
+    let session = try makeSession(hostServers: [server])
+    var events = session.events.makeAsyncIterator()
+    try await session.start()
+    try await session.send("host-mcp-cancel-twice")
+    var withdrawn: [String] = []
+
+    _ = await waitFor(&events) { event -> String? in
+      if case .requestWithdrawn(let requestId) = event { withdrawn.append(requestId) }
+      return resultText(event)
+    }
+
+    #expect(withdrawn == ["mcp-slow"])
+    await session.close()
+  }
+
   @Test func cancelledHostCallStopsHandlerWithoutReply() async throws {
     let cancelled = Recorder<Bool>()
     let server = HostServer(name: "app", tools: [HostTool(name: "slow", description: "Waits.") { _ in

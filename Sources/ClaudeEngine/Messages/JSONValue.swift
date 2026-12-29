@@ -16,6 +16,14 @@ public enum JSONValue: Sendable, Hashable {
   case array([JSONValue])
   case object([String: JSONValue])
 
+  /// How many arrays and objects may sit inside one another. Decoding and encoding recurse, and under 200 levels can overflow a pool thread's stack.
+  static let depthLimit = 64
+
+  /// Thrown for JSON nested past ``depthLimit``.
+  struct TooDeep: LocalizedError {
+    var errorDescription: String? { "The JSON is nested deeper than \(JSONValue.depthLimit) levels." }
+  }
+
   /// The value for `key`, or nil when this is not an object or has no such key.
   public subscript(key: String) -> JSONValue? {
     guard case .object(let fields) = self else { return nil }
@@ -43,8 +51,11 @@ public enum JSONValue: Sendable, Hashable {
   /// whose `Codable` path has to try each kind of value in turn.
   ///
   /// - Parameter data: UTF-8 JSON text. Top-level fragments such as `"text"` or `3` are allowed.
-  /// - Throws: The `JSONSerialization` error for malformed text.
+  /// - Throws: The `JSONSerialization` error for malformed text, or an error for text nested more than 64 levels deep.
   public init(parsing data: Data) throws {
+    // Checked first, since `JSONSerialization` recurses too.
+    guard Self.cuttingDeepValues(data) == nil else { throw TooDeep() }
+
     self.init(foundation: try JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed))
   }
 
@@ -100,6 +111,56 @@ public enum JSONValue: Sendable, Hashable {
     return changed ? Data(repaired) : nil
   }
 
+  /// Replaces every array and object nested past ``depthLimit`` with null. Brackets inside strings do not count.
+  ///
+  /// - Parameter data: JSON text.
+  /// - Returns: The cut text, or nil when nothing was nested that deep.
+  static func cuttingDeepValues(_ data: Data) -> Data? {
+    data.withUnsafeBytes { bytes in
+      var cut = Data()
+      var uncopied = 0
+      var depth = 0
+      var isInString = false
+      var isEscaped = false
+
+      for index in bytes.indices {
+        let byte = bytes[index]
+
+        if isInString {
+          if isEscaped {
+            isEscaped = false
+          } else if byte == UInt8(ascii: "\\") {
+            isEscaped = true
+          } else if byte == UInt8(ascii: "\"") {
+            isInString = false
+          }
+
+          continue
+        }
+
+        switch byte {
+        case UInt8(ascii: "\""): isInString = true
+        case UInt8(ascii: "["), UInt8(ascii: "{"):
+          depth += 1
+          guard depth == depthLimit + 1 else { continue }
+
+          cut.append(contentsOf: bytes[uncopied..<index])
+          cut.append(contentsOf: Data("null".utf8))
+          uncopied = bytes.count
+        case UInt8(ascii: "]"), UInt8(ascii: "}"):
+          if depth == depthLimit + 1 { uncopied = index + 1 }
+
+          depth -= 1
+        default: break
+        }
+      }
+
+      guard !cut.isEmpty else { return nil }
+      cut.append(contentsOf: bytes[uncopied...])
+      return cut
+    }
+  }
+
   private init(foundation value: Any) {
     switch value {
     case let number as NSNumber where CFGetTypeID(number) == CFBooleanGetTypeID(): self = .bool(number.boolValue)
@@ -133,15 +194,30 @@ extension JSONValue: Codable {
 
     if container.decodeNil() {
       self = .null
-    } else if let value = try? container.decode(Bool.self) {
-      self = .bool(value)
-    } else if let value = try? container.decode(Double.self) {
-      self = .number(value)
-    } else if let value = try? container.decode(String.self) {
-      self = .string(value)
-    } else if let value = try? container.decode([JSONValue].self) {
-      self = .array(value)
-    } else {
+      return
+    }
+
+    // Each mismatch means the value is of a later kind; any other error is the value's own.
+    do {
+      self = .string(try container.decode(String.self))
+      return
+    } catch DecodingError.typeMismatch {}
+
+    do {
+      self = .bool(try container.decode(Bool.self))
+      return
+    } catch DecodingError.typeMismatch {}
+
+    do {
+      self = .number(try container.decode(Double.self))
+      return
+    } catch DecodingError.typeMismatch {}
+
+    try decoder.checkDepth()
+
+    do {
+      self = .array(try container.decode([JSONValue].self))
+    } catch DecodingError.typeMismatch {
       self = .object(try container.decode([String: JSONValue].self))
     }
   }
@@ -156,6 +232,24 @@ extension JSONValue: Codable {
     case .string(let value): try container.encode(value)
     case .array(let value): try container.encode(value)
     case .object(let value): try container.encode(value)
+    }
+  }
+}
+
+extension Decoder {
+  /// Throws when the array or object being decoded sits too many levels deep.
+  func checkDepth() throws {
+    guard codingPath.count < JSONValue.depthLimit else { throw JSONValue.TooDeep() }
+  }
+}
+
+extension KeyedDecodingContainer {
+  /// Reads a value that is only shown. One nested too deep becomes the error's text, so the message around it still arrives.
+  func decodeShownValue(forKey key: Key) throws -> JSONValue? {
+    do {
+      return try decodeIfPresent(JSONValue.self, forKey: key)
+    } catch let error as JSONValue.TooDeep {
+      return .string(error.localizedDescription)
     }
   }
 }

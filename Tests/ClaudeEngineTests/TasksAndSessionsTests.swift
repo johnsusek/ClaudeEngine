@@ -3,17 +3,13 @@ import Testing
 @testable import ClaudeEngine
 
 struct WorkflowProposalTests {
-  @Test func workflowProposalReadsMeta() throws {
-    let script = """
-      export const meta = {
-        name: 'review-changes',
-        description: "Review changed files",
-        phases: [{ title: 'Review' }],
-      }
-      """
-    let request = try PermissionRequest(requestId: "r", request: ["tool_name": "Workflow", "input": ["script": .string(script)]])
+  @Test func workflowProposalReadsOnlyTheCallsArguments() throws {
+    let script = #"let name = 'other'; export const meta = { name: 'review-changes', description: "Review the user's code" }"#
+    let named = try PermissionRequest(requestId: "r", request: ["tool_name": "Workflow", "input": ["script": .string(script), "name": "review", "description": "Review the user's code"]])
+    let bare = try PermissionRequest(requestId: "r", request: ["tool_name": "Workflow", "input": ["script": .string(script)]])
 
-    #expect(request.workflow == WorkflowProposal(script: script, name: "review-changes", description: "Review changed files"))
+    #expect(named.workflow == WorkflowProposal(script: script, name: "review", description: "Review the user's code"))
+    #expect(bare.workflow == WorkflowProposal(script: script, name: nil, description: nil))
     #expect(try PermissionRequest(requestId: "r", request: ["tool_name": "Bash", "input": [:]]).workflow == nil)
   }
 }

@@ -31,6 +31,18 @@ struct MediaTests {
   }
 }
 
+struct PlanUsageTests {
+  func usage(rateLimits: JSONValue) throws -> PlanUsage {
+    let session: JSONValue = ["total_cost_usd": 0, "total_api_duration_ms": 0, "total_duration_ms": 0, "total_lines_added": 0, "total_lines_removed": 0]
+    return try JSONValue.object(["session": session, "rate_limits": rateLimits]).decode(PlanUsage.self)
+  }
+
+  @Test func malformedRateLimitsThrowAndAbsentOnesDoNot() throws {
+    #expect(try usage(rateLimits: nil).limits.isEmpty)
+    #expect(throws: DecodingError.self) { try usage(rateLimits: "none") }
+  }
+}
+
 extension SessionTests {
   @Test func attachmentsAreSentAsBase64Blocks() async throws {
     let session = try makeSession()

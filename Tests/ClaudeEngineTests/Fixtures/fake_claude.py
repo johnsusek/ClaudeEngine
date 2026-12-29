@@ -52,6 +52,12 @@ def system_init():
 def assistant(blocks):
   emit({"type": "assistant", "message": {"id": "msg_1", "model": "claude-test", "role": "assistant", "content": blocks, "stop_reason": None, "usage": {"input_tokens": 1, "output_tokens": 1}}, "parent_tool_use_id": None, "session_id": session, "uuid": "a-1"})
 
+def nested(levels):
+  value = 1
+  for _ in range(levels):
+    value = [value]
+  return value
+
 def mcp(request_id, server, message):
   emit({"type": "control_request", "request_id": request_id, "request": {"subtype": "mcp_message", "server_name": server, "message": message}})
 
@@ -126,6 +132,8 @@ def control(request_id, request):
     success(request_id, {"echo": request})
   elif subtype in ("set_max_thinking_tokens", "mcp_toggle", "mcp_reconnect"):
     success(request_id, {"echo": request})
+  elif subtype == "deep":
+    success(request_id, {"nested": nested(300)})
   elif subtype == "slow":
     pass
   else:
@@ -170,6 +178,22 @@ def prompt(text):
   elif text == "host-cancel":
     mcp("mcp-slow", "app", {"method": "tools/call", "params": {"name": "slow", "arguments": {}}, "jsonrpc": "2.0", "id": 3})
     threading.Timer(0.2, lambda: (emit({"type": "control_cancel_request", "request_id": "mcp-slow"}), result("cancelled"))).start()
+  elif text == "host-mcp-cancel":
+    mcp("mcp-slow", "app", {"method": "tools/call", "params": {"name": "slow", "arguments": {}}, "jsonrpc": "2.0", "id": 3})
+    threading.Timer(0.2, lambda: mcp("mcp-cancelled", "app", {"method": "notifications/cancelled", "params": {"requestId": 3, "reason": "Stopped"}, "jsonrpc": "2.0"})).start()
+  elif text == "host-mcp-cancel-twice":
+    cancel = {"method": "notifications/cancelled", "params": {"requestId": 3}, "jsonrpc": "2.0"}
+    mcp("mcp-slow", "app", {"method": "tools/call", "params": {"name": "slow", "arguments": {}}, "jsonrpc": "2.0", "id": 3})
+    threading.Timer(0.2, lambda: (mcp("mcp-cancelled", "app", cancel), mcp("mcp-cancelled-again", "app", cancel), emit({"type": "control_cancel_request", "request_id": "mcp-slow"}), result("cancelled"))).start()
+  elif text.startswith("host-deep "):
+    mcp("mcp-deep", "app", {"method": "tools/call", "params": {"name": "echo", "arguments": {"nested": nested(int(text.split(" ")[1]))}}, "jsonrpc": "2.0", "id": 4})
+  elif text == "deep-result":
+    emit({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "Done."}]}, "tool_use_result": {"kept": 1, "nested": nested(600)}, "session_id": session, "uuid": "u-1"})
+    result("deep-result")
+  elif text == "surrogate":
+    sys.stdout.write('{"type": "assistant", "message": "cut \\ud83d"}\n')
+    sys.stdout.flush()
+    result("surrogate")
   elif text == "mystery":
     emit({"type": "control_request", "request_id": "ask-1", "request": {"subtype": "mystery"}})
   elif text == "elicit":

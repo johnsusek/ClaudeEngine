@@ -273,6 +273,102 @@ struct SessionTests {
     await session.close()
   }
 
+  @Test func aCutSurrogateInAnOddFrameStillReachesTheHost() async throws {
+    let session = try makeSession()
+    var events = session.events.makeAsyncIterator()
+    try await session.start()
+    try await session.send("surrogate")
+    var odd: JSONValue?
+    var problems: [String] = []
+
+    _ = await waitFor(&events) { event -> String? in
+      if case .message(let message) = event, case .unknown("assistant") = message.kind { odd = message.fields }
+      if case .protocolError(let detail, _) = event { problems.append(detail) }
+      return resultText(event)
+    }
+
+    #expect(odd?["message"] == "cut \u{FFFD}")
+    #expect(problems.count == 1)
+    #expect(problems.first?.hasPrefix("Could not decode assistant") == true)
+    await session.close()
+  }
+
+  @Test func aProcessThatDiesAtOnceSaysWhy() async throws {
+    let script = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try Data("#!/bin/sh\necho 'no interpreter' >&2\nexit 7\n".utf8).write(to: script)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+
+    // Which of the launch, the send and the exit comes first varies from run to run.
+    for _ in 0..<25 {
+      let session = try makeSession(configure: { $0.installation = ClaudeInstallation(executable: script, searchPath: "/usr/bin:/bin") })
+      await expectThrows(EngineError.processExited(code: 7, signaled: false, stderr: "no interpreter")) { try await session.start() }
+    }
+
+    try FileManager.default.removeItem(at: script)
+  }
+
+  @Test func closeWaitsForALaunchUnderWay() async throws {
+    for _ in 0..<10 {
+      let session = try makeSession()
+      let starting = Task { try await session.start() }
+
+      while await session.launching == nil, await session.initializeInfo == nil { await Task.yield() }
+
+      await session.close()
+      #expect(await session.exit != nil)
+
+      do {
+        _ = try await starting.value
+      } catch EngineError.notRunning {
+      } catch EngineError.processExited {
+      }
+    }
+  }
+
+  @Test func droppedSessionCancelsItsHandlers() async throws {
+    let (asked, asking) = AsyncStream.makeStream(of: Void.self)
+    let (cancelled, cancelling) = AsyncStream.makeStream(of: Void.self)
+    var session: ClaudeSession? = try makeSession { _ in
+      asking.finish()
+
+      do {
+        try await Task.sleep(for: .seconds(30))
+      } catch {
+        cancelling.yield()
+      }
+
+      cancelling.finish()
+      return .deny(message: "late")
+    }
+    try await session?.start()
+    try await session?.send("permission")
+    for await _ in asked {}
+
+    session = nil
+    var cancellations = 0
+    for await _ in cancelled { cancellations += 1 }
+
+    #expect(cancellations == 1)
+  }
+
+  @Test func sendsThrowOnceStdinIsClosed() async throws {
+    let transport = try await Transport.launch(executable: URL(filePath: "/bin/sh"), arguments: ["-c", "exec 0<&-; exec sleep 20"], environment: [:], workingDirectory: FileManager.default.temporaryDirectory, onLine: { _ in }, onStderr: { _ in }, onExit: { _, _ in })
+    var failure: (any Error)?
+
+    for _ in 0..<200 where failure == nil {
+      do {
+        try transport.send(["type": "user"])
+        try await Task.sleep(for: .milliseconds(25))
+      } catch {
+        failure = error
+      }
+    }
+
+    transport.terminate()
+    #expect(failure as? EngineError == .notRunning)
+    await transport.waitForExit()
+  }
+
   @Test func closeEndsCleanly() async throws {
     let session = try makeSession()
     var events = session.events.makeAsyncIterator()
